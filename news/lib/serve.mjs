@@ -11,12 +11,13 @@ const web = new URL('../web/', import.meta.url);
 const files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css'};
 export function createNewsServer({ port, news }) {
   const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
-  const origins = new Set([...hosts].map(host => `http://${host}`));
   return createServer(async (req, res) => {
-    const send = (status, body, type='application/json; charset=utf-8') => { res.writeHead(status, {'content-type':type,'x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"}); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+    const send = (status, body, type='application/json; charset=utf-8') => { res.writeHead(status, {'content-type':type,'x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors file: http://localhost:5173 http://127.0.0.1:5173"}); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
     try {
       if (!hosts.has(req.headers.host ?? '')) return send(421,{ok:false,code:'INVALID',message:'Invalid host'});
-      if (req.headers.origin && !origins.has(req.headers.origin)) return send(403,{ok:false,code:'INVALID',message:'Invalid origin'});
+      const acceptedOrigin = `http://${req.headers.host}`;
+      if (req.headers.origin && req.headers.origin !== acceptedOrigin) return send(403,{ok:false,code:'INVALID',message:'Invalid origin'});
+      if (req.headers['sec-fetch-site'] === 'cross-site') return send(403,{ok:false,code:'INVALID',message:'Invalid request'});
       const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
       if (pathname.startsWith('/api/')) {
         if (req.method !== 'POST' || req.headers['x-news'] !== '1' || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(403,{ok:false,code:'INVALID',message:'Invalid request'});
