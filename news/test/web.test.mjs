@@ -43,6 +43,18 @@ function harness(t, initial = snapshot()) {
   return { dom, calls, app, fail(value) { failure = value }, update(value) { current = value }, deferPrepare() { deferPrepare = true } }
 }
 
+test('unresolved agent ownership does not block requesting a source-only refresh', async t => {
+  const initial = snapshot()
+  initial.run = { state: 'unknown', canStop: true, error: 'Agent approval is unavailable' }
+  const h = harness(t, initial)
+  await settle()
+  const refresh = h.dom.window.document.querySelector('#refresh')
+  assert.equal(refresh.disabled, false)
+  refresh.click()
+  await settle()
+  assert.equal(h.calls.filter(call => call.url === '/api/prepare').length, 1)
+})
+
 test('finite edition shows a lead, two supporting stories and remaining stories', async t => {
   const h = harness(t)
   await new Promise(resolve => setImmediate(resolve))

@@ -107,7 +107,7 @@ export function mount(root = document, options = {}) {
     const snapshot = state.snapshot
     $('#connection', root).textContent = state.connected ? 'Connected' : 'Disconnected'
     $('#connection', root).classList.toggle('connection-lost', !state.connected)
-    $('#refresh', root).disabled = state.busy || state.preparing || state.stopping || Boolean(snapshot?.run?.canStop)
+    $('#refresh', root).disabled = state.busy || state.preparing || state.stopping
     $('#stop', root).hidden = !snapshot?.run?.canStop
     $('#stop', root).disabled = state.stopping || !snapshot?.run?.canStop
     $('#settings', root).disabled = state.busy
@@ -165,7 +165,7 @@ export function mount(root = document, options = {}) {
     edition.append(wrap)
   }
 
-  function today() { return new Date().toISOString().slice(0, 10) }
+  function today() { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
   function status(title, description, add = false, centered = false) {
     const section = root.createElement('section')
     section.className = 'status-card'
@@ -196,7 +196,7 @@ export function mount(root = document, options = {}) {
   }
 
   async function refresh() {
-    if (state.preparing || state.stopping || state.busy || state.snapshot?.run?.canStop) return
+    if (state.preparing || state.stopping || state.busy) return
     state.preparing = true
     notice('')
     render()

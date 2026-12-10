@@ -1,5 +1,6 @@
 {
   "name": "holi-plugin-news",
+  "type": "module",
   "private": true,
   "description": "News, a Holi community plugin",
   "engines": {
