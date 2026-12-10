@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
-import { request as httpsRequest } from 'node:https';
-import { lookup as dnsLookup } from 'node:dns/promises';
-import { parseDocument } from 'htmlparser2';
-import ipaddr from 'ipaddr.js';
+import { createHash } from "node:crypto";
+import { request as httpsRequest } from "node:https";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { parseDocument } from "htmlparser2";
+import ipaddr from "ipaddr.js";
 
 const MAX_SOURCES = 20;
 const MAX_CANDIDATES = 120;
@@ -12,9 +12,14 @@ const MAX_REDIRECTS = 3;
 const SOURCE_MS = 10_000;
 const TOTAL_MS = 60_000;
 const CONCURRENCY = 3;
-const ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html';
+const ACCEPT =
+  "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html";
 
-export function createSourceReader({ lookup = host => dnsLookup(host, { all: true }), request = requestPinned, now = () => Date.now() } = {}) {
+export function createSourceReader({
+  lookup = (host) => dnsLookup(host, { all: true }),
+  request = requestPinned,
+  now = () => Date.now(),
+} = {}) {
   return { collect: (sources, options = {}) => collect(sources, options) };
 
   async function collect(sources, { signal } = {}) {
@@ -23,25 +28,38 @@ export function createSourceReader({ lookup = host => dnsLookup(host, { all: tru
     const deadline = now() + TOTAL_MS;
     const controller = new AbortController();
     const cancel = () => controller.abort();
-    signal?.addEventListener('abort', cancel, { once: true });
+    signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     const totalTimer = setTimeout(cancel, TOTAL_MS);
     const state = { bytes: 0 };
     const queue = (Array.isArray(sources) ? sources : []).slice(0, MAX_SOURCES);
     let next = 0;
-    const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-      while (next < queue.length && articles.length < MAX_CANDIDATES) {
-        if (controller.signal.aborted || now() >= deadline || state.bytes >= MAX_TOTAL) return;
-        const source = queue[next++];
-        try {
-          const found = await collectOne(source, controller.signal, deadline, state);
-          articles.push(...found.slice(0, MAX_CANDIDATES - articles.length));
-        } catch (error) {
-          warnings.push(`${safeLabel(source?.label)}: ${safeMessage(error)}`);
+    const workers = Array.from(
+      { length: Math.min(CONCURRENCY, queue.length) },
+      async () => {
+        while (next < queue.length && articles.length < MAX_CANDIDATES) {
+          if (
+            controller.signal.aborted ||
+            now() >= deadline ||
+            state.bytes >= MAX_TOTAL
+          )
+            return;
+          const source = queue[next++];
+          try {
+            const found = await collectOne(source, controller.signal, deadline, state);
+            articles.push(...found.slice(0, MAX_CANDIDATES - articles.length));
+          } catch (error) {
+            warnings.push(`${safeLabel(source?.label)}: ${safeMessage(error)}`);
+          }
         }
-      }
-    });
-    try { await Promise.all(workers); } finally { clearTimeout(totalTimer); signal?.removeEventListener('abort', cancel); }
+      },
+    );
+    try {
+      await Promise.all(workers);
+    } finally {
+      clearTimeout(totalTimer);
+      signal?.removeEventListener("abort", cancel);
+    }
     return { articles: dedupe(articles).slice(0, MAX_CANDIDATES), warnings };
   }
 
@@ -49,140 +67,252 @@ export function createSourceReader({ lookup = host => dnsLookup(host, { all: tru
     const sourceDeadline = Math.min(deadline, now() + SOURCE_MS);
     const owned = new AbortController();
     const cancel = () => owned.abort();
-    signal?.addEventListener('abort', cancel, { once: true });
+    signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     const timer = setTimeout(cancel, Math.max(0, sourceDeadline - now()));
     try {
       const initial = publicSourceUrl(source?.url);
-      const first = await fetchText(initial, owned.signal, sourceDeadline, deadline, state);
+      const first = await fetchText(
+        initial,
+        owned.signal,
+        sourceDeadline,
+        deadline,
+        state,
+      );
       const type = first.type.toLowerCase();
-      if (source.kind === 'page') return pageArticles(first.url, first.text, source);
-      if (source.kind === 'auto' && type.includes('html')) {
+      if (source.kind === "page") return pageArticles(first.url, first.text, source);
+      if (source.kind === "auto" && type.includes("html")) {
         const feedUrl = discoverFeed(first.url, first.text);
         if (!feedUrl) return pageArticles(first.url, first.text, source);
-        const feed = await fetchText(feedUrl, owned.signal, sourceDeadline, deadline, state);
+        const feed = await fetchText(
+          feedUrl,
+          owned.signal,
+          sourceDeadline,
+          deadline,
+          state,
+        );
         return parseFeed(feed.text, feed.url, source);
       }
       return parseFeed(first.text, first.url, source);
-    } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); owned.abort(); }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      owned.abort();
+    }
   }
 
   async function fetchText(initial, signal, sourceDeadline, totalDeadline, state) {
     let url = initial;
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
       const remaining = Math.min(sourceDeadline, totalDeadline) - now();
-      if (remaining <= 0) throw new Error('Source timed out');
-      const addresses = await withCancellation(Promise.resolve().then(() => { if (signal.aborted) throw new Error('Collection cancelled'); return lookup(url.hostname.replace(/^\[|\]$/g, '')); }), signal);
-      if (!Array.isArray(addresses) || addresses.length === 0 || addresses.some(entry => !isPublic(entry.address))) throw new Error('Source host is not public');
-      if (signal.aborted) throw new Error('Collection cancelled');
+      if (remaining <= 0) throw new Error("Source timed out");
+      const addresses = await withCancellation(
+        Promise.resolve().then(() => {
+          if (signal.aborted) throw new Error("Collection cancelled");
+          return lookup(url.hostname.replace(/^\[|\]$/g, ""));
+        }),
+        signal,
+      );
+      if (
+        !Array.isArray(addresses) ||
+        addresses.length === 0 ||
+        addresses.some((entry) => !isPublic(entry.address))
+      )
+        throw new Error("Source host is not public");
+      if (signal.aborted) throw new Error("Collection cancelled");
       const pending = Promise.resolve().then(() => {
-        if (signal.aborted) throw new Error('Collection cancelled');
+        if (signal.aborted) throw new Error("Collection cancelled");
         return request(url, addresses, { signal, timeout: remaining });
       });
-      pending.then(value => { if (signal.aborted) value?.destroy?.(); }, () => {});
+      pending.then(
+        (value) => {
+          if (signal.aborted) value?.destroy?.();
+        },
+        () => {},
+      );
       const response = await withCancellation(pending, signal);
       const status = Number(response.statusCode ?? response.status);
       if (status >= 300 && status < 400) {
         response.destroy?.();
-        if (redirects === MAX_REDIRECTS) throw new Error('Too many redirects');
-        const location = header(response.headers, 'location');
-        if (!location) throw new Error('Invalid redirect');
+        if (redirects === MAX_REDIRECTS) throw new Error("Too many redirects");
+        const location = header(response.headers, "location");
+        if (!location) throw new Error("Invalid redirect");
         url = publicSourceUrl(location, url);
         continue;
       }
-      if (status < 200 || status >= 300) { response.destroy?.(); throw new Error('Source returned an unsuccessful response'); }
-      const type = header(response.headers, 'content-type');
-      if (!/^(text\/html|application\/(?:rss\+xml|atom\+xml|xml)|text\/(?:xml|plain))(?:\s*;|$)/i.test(type)) { response.destroy?.(); throw new Error('Unsupported source content type'); }
-      const encoding = header(response.headers, 'content-encoding').trim().toLowerCase();
+      if (status < 200 || status >= 300) {
+        response.destroy?.();
+        throw new Error("Source returned an unsuccessful response");
+      }
+      const type = header(response.headers, "content-type");
+      if (
+        !/^(text\/html|application\/(?:rss\+xml|atom\+xml|xml)|text\/(?:xml|plain))(?:\s*;|$)/i.test(
+          type,
+        )
+      ) {
+        response.destroy?.();
+        throw new Error("Unsupported source content type");
+      }
+      const encoding = header(response.headers, "content-encoding")
+        .trim()
+        .toLowerCase();
       const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(type)?.[1]?.toLowerCase();
-      if ((encoding && encoding !== 'identity') || (charset && !['utf-8', 'utf8', 'us-ascii'].includes(charset))) { response.destroy?.(); throw new Error('Unsupported source encoding'); }
+      if (
+        (encoding && encoding !== "identity") ||
+        (charset && !["utf-8", "utf8", "us-ascii"].includes(charset))
+      ) {
+        response.destroy?.();
+        throw new Error("Unsupported source encoding");
+      }
       const text = await readBody(response, MAX_RESPONSE, signal, state);
       return { text, type, url };
     }
-    throw new Error('Too many redirects');
+    throw new Error("Too many redirects");
   }
 }
 
 async function requestPinned(url, addresses, { signal }) {
   const address = addresses[0];
   return new Promise((resolve, reject) => {
-    const request = httpsRequest(url, {
-      servername: url.hostname, signal, headers: { accept: ACCEPT, 'user-agent': 'Holi News/1.0' },
-      lookup: (_host, options, callback) => options.all ? callback(null, addresses.map(entry => ({ address: entry.address, family: entry.family ?? (entry.address.includes(':') ? 6 : 4) }))) : callback(null, address.address, address.family ?? (address.address.includes(':') ? 6 : 4))
-    }, resolve);
-    request.setTimeout(10_000, () => request.destroy(new Error('Source request timed out')));
-    request.once('error', reject);
+    const request = httpsRequest(
+      url,
+      {
+        servername: url.hostname,
+        signal,
+        headers: { accept: ACCEPT, "user-agent": "Holi News/1.0" },
+        lookup: (_host, options, callback) =>
+          options.all
+            ? callback(
+                null,
+                addresses.map((entry) => ({
+                  address: entry.address,
+                  family: entry.family ?? (entry.address.includes(":") ? 6 : 4),
+                })),
+              )
+            : callback(
+                null,
+                address.address,
+                address.family ?? (address.address.includes(":") ? 6 : 4),
+              ),
+      },
+      resolve,
+    );
+    request.setTimeout(10_000, () =>
+      request.destroy(new Error("Source request timed out")),
+    );
+    request.once("error", reject);
     request.end();
   });
 }
 
 export function publicSourceUrl(value, base) {
   let url;
-  try { url = new URL(value, base); } catch { throw new Error('Invalid source URL'); }
-  if (url.href.length > 2048) throw new Error('Source URL is too long');
-  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) throw new Error('Only public HTTPS URLs on the default port are allowed');
-  if (url.hostname.endsWith('.') || !url.hostname) throw new Error('Invalid source host');
-  if (isIP(url.hostname) && !isPublic(url.hostname)) throw new Error('Source host is not public');
-  url.hash = '';
+  try {
+    url = new URL(value, base);
+  } catch {
+    throw new Error("Invalid source URL");
+  }
+  if (url.href.length > 2048) throw new Error("Source URL is too long");
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    (url.port && url.port !== "443")
+  )
+    throw new Error("Only public HTTPS URLs on the default port are allowed");
+  if (url.hostname.endsWith(".") || !url.hostname)
+    throw new Error("Invalid source host");
+  if (isIP(url.hostname) && !isPublic(url.hostname))
+    throw new Error("Source host is not public");
+  url.hash = "";
   return url;
 }
 
-function isIP(host) { try { ipaddr.parse(host.replace(/^\[|\]$/g, '')); return true; } catch { return false; } }
+function isIP(host) {
+  try {
+    ipaddr.parse(host.replace(/^\[|\]$/g, ""));
+    return true;
+  } catch {
+    return false;
+  }
+}
 function isPublic(host) {
   try {
-    const address = ipaddr.parse(host.replace(/^\[|\]$/g, ''));
-    if (address.kind() === 'ipv6' && address.isIPv4MappedAddress()) return false;
-    if (address.kind() === 'ipv6' && address.isIPv4CompatibleAddress?.()) return false;
-    return address.range() === 'unicast';
-  } catch { return false; }
+    const address = ipaddr.parse(host.replace(/^\[|\]$/g, ""));
+    if (address.kind() === "ipv6" && address.isIPv4MappedAddress()) return false;
+    if (address.kind() === "ipv6" && address.isIPv4CompatibleAddress?.()) return false;
+    return address.range() === "unicast";
+  } catch {
+    return false;
+  }
 }
 
 async function readBody(response, limit, signal, state) {
   const chunks = [];
   let size = 0;
   const iterator = response[Symbol.asyncIterator]?.();
-  if (!iterator) throw new Error('Invalid source response');
+  if (!iterator) throw new Error("Invalid source response");
   try {
     while (true) {
-      const result = await withCancellation(iterator.next(), signal, () => response.destroy?.());
+      const result = await withCancellation(iterator.next(), signal, () =>
+        response.destroy?.(),
+      );
       if (result.done) break;
       const chunk = Buffer.from(result.value);
       size += chunk.length;
       state.bytes += chunk.length;
-      if (size > limit || state.bytes > MAX_TOTAL) { response.destroy?.(); throw new Error('Source response too large'); }
+      if (size > limit || state.bytes > MAX_TOTAL) {
+        response.destroy?.();
+        throw new Error("Source response too large");
+      }
       chunks.push(chunk);
     }
-  } catch (error) { response.destroy?.(); throw error; }
-  return Buffer.concat(chunks).toString('utf8');
+  } catch (error) {
+    response.destroy?.();
+    throw error;
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function withCancellation(promise, signal, cancel) {
   if (signal.aborted) {
     cancel?.();
     Promise.resolve(promise).catch(() => {});
-    return Promise.reject(new Error('Collection cancelled or timed out'));
+    return Promise.reject(new Error("Collection cancelled or timed out"));
   }
   let onAbort;
   const cancelled = new Promise((_, reject) => {
-    onAbort = () => { cancel?.(); reject(new Error('Collection cancelled or timed out')); };
-    signal.addEventListener('abort', onAbort, { once: true });
+    onAbort = () => {
+      cancel?.();
+      reject(new Error("Collection cancelled or timed out"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
   });
-  return Promise.race([promise, cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
+  return Promise.race([promise, cancelled]).finally(() =>
+    signal.removeEventListener("abort", onAbort),
+  );
 }
 
 function header(headers, name) {
-  if (!headers) return '';
-  if (typeof headers.get === 'function') return headers.get(name) ?? '';
-  const key = Object.keys(headers).find(item => item.toLowerCase() === name);
-  const value = key ? headers[key] : '';
-  return Array.isArray(value) ? value[0] ?? '' : String(value ?? '');
+  if (!headers) return "";
+  if (typeof headers.get === "function") return headers.get(name) ?? "";
+  const key = Object.keys(headers).find((item) => item.toLowerCase() === name);
+  const value = key ? headers[key] : "";
+  return Array.isArray(value) ? (value[0] ?? "") : String(value ?? "");
 }
 function discoverFeed(base, text) {
   const document = parseDocument(text);
   let found;
-  const walk = node => {
+  const walk = (node) => {
     if (found) return;
-    if (node.name === 'link' && /^(?:application\/(?:rss|atom)\+xml|application\/xml|text\/xml)(?:\s*;|$)/i.test(node.attribs?.type ?? '') && node.attribs?.href) found = node.attribs.href;
+    if (
+      node.name === "link" &&
+      /^(?:application\/(?:rss|atom)\+xml|application\/xml|text\/xml)(?:\s*;|$)/i.test(
+        node.attribs?.type ?? "",
+      ) &&
+      node.attribs?.href
+    )
+      found = node.attribs.href;
     for (const child of node.children ?? []) walk(child);
   };
   walk(document);
@@ -190,49 +320,121 @@ function discoverFeed(base, text) {
 }
 function pageArticles(url, text, source) {
   const tree = parseDocument(text);
-  const title = textOf(find(tree, 'title')) || source.label || 'Untitled page';
+  const title = textOf(find(tree, "title")) || source.label || "Untitled page";
   const body = textOf(tree).slice(0, 3000);
   return [article(url, title, source, body, null)];
 }
 function parseFeed(text, base, source) {
-  const declaredEncoding = /<\?xml\b[^?]*\bencoding\s*=\s*["']([^"']+)/i.exec(text)?.[1]?.toLowerCase();
-  if (declaredEncoding && !['utf-8', 'utf8', 'us-ascii'].includes(declaredEncoding)) throw new Error('Unsupported source encoding');
-  if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text)) throw new Error('XML declarations are not allowed');
+  const declaredEncoding = /<\?xml\b[^?]*\bencoding\s*=\s*["']([^"']+)/i
+    .exec(text)?.[1]
+    ?.toLowerCase();
+  if (declaredEncoding && !["utf-8", "utf8", "us-ascii"].includes(declaredEncoding))
+    throw new Error("Unsupported source encoding");
+  if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text))
+    throw new Error("XML declarations are not allowed");
   const document = parseDocument(text, { xmlMode: true, decodeEntities: true });
   const entries = [];
-  const walk = node => { if (node.type === 'tag' && ['item', 'entry'].includes(node.name?.toLowerCase())) entries.push(node); for (const child of node.children ?? []) walk(child); };
+  const walk = (node) => {
+    if (node.type === "tag" && ["item", "entry"].includes(node.name?.toLowerCase()))
+      entries.push(node);
+    for (const child of node.children ?? []) walk(child);
+  };
   walk(document);
-  return entries.flatMap(entry => {
-    const title = textOf(find(entry, 'title'));
-    const links = (entry.children ?? []).filter(node => node.name?.toLowerCase() === 'link');
-    const linkNode = links.find(node => (!node.attribs?.rel || node.attribs.rel.toLowerCase() === 'alternate') && (!node.attribs?.type || /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(node.attribs.type))) ?? links.find(node => !node.attribs?.href);
+  return entries.flatMap((entry) => {
+    const title = textOf(find(entry, "title"));
+    const links = (entry.children ?? []).filter(
+      (node) => node.name?.toLowerCase() === "link",
+    );
+    const linkNode =
+      links.find(
+        (node) =>
+          (!node.attribs?.rel || node.attribs.rel.toLowerCase() === "alternate") &&
+          (!node.attribs?.type ||
+            /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(node.attribs.type)),
+      ) ?? links.find((node) => !node.attribs?.href);
     const href = linkNode?.attribs?.href ?? textOf(linkNode);
     if (!title || !href) return [];
     let url;
-    try { url = publicSourceUrl(href, base); } catch { return []; }
-    const dateText = textOf(find(entry, 'pubdate') ?? find(entry, 'published') ?? find(entry, 'updated') ?? find(entry, 'date'));
+    try {
+      url = publicSourceUrl(href, base);
+    } catch {
+      return [];
+    }
+    const dateText = textOf(
+      find(entry, "pubdate") ??
+        find(entry, "published") ??
+        find(entry, "updated") ??
+        find(entry, "date"),
+    );
     const timestamp = dateText && Date.parse(dateText);
-    const publishedAt = Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
-    const content = find(entry, 'encoded') ?? find(entry, 'description') ?? find(entry, 'summary') ?? find(entry, 'content');
+    const publishedAt = Number.isFinite(timestamp)
+      ? new Date(timestamp).toISOString()
+      : null;
+    const content =
+      find(entry, "encoded") ??
+      find(entry, "description") ??
+      find(entry, "summary") ??
+      find(entry, "content");
     return [article(url, title, source, textOf(content).slice(0, 3000), publishedAt)];
   });
 }
 function find(node, name) {
   if (!node) return null;
-  if (node.name?.toLowerCase() === name.toLowerCase() || node.name?.toLowerCase().endsWith(`:${name.toLowerCase()}`)) return node;
-  for (const child of node.children ?? []) { const match = find(child, name); if (match) return match; }
+  if (
+    node.name?.toLowerCase() === name.toLowerCase() ||
+    node.name?.toLowerCase().endsWith(`:${name.toLowerCase()}`)
+  )
+    return node;
+  for (const child of node.children ?? []) {
+    const match = find(child, name);
+    if (match) return match;
+  }
   return null;
 }
 function textOf(node) {
-  if (!node) return '';
-  if (node.type === 'script' || node.type === 'style' || ['nav', 'header', 'footer'].includes(node.name?.toLowerCase())) return '';
-  if (node.type === 'text') return node.data ?? '';
-  return (node.children ?? []).map(textOf).join(' ')
-    .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!node) return "";
+  if (
+    node.type === "script" ||
+    node.type === "style" ||
+    ["nav", "header", "footer"].includes(node.name?.toLowerCase())
+  )
+    return "";
+  if (node.type === "text") return node.data ?? "";
+  return (node.children ?? [])
+    .map(textOf)
+    .join(" ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 function article(url, title, source, excerpt, publishedAt) {
-  return { id: createHash('sha256').update(url.href).digest('hex').slice(0, 24), title: title.slice(0, 300), url: url.href, sourceId: source.id, source: String(source.label ?? ''), topic: String(source.topic ?? ''), publishedAt, excerpt };
+  return {
+    id: createHash("sha256").update(url.href).digest("hex").slice(0, 24),
+    title: title.slice(0, 300),
+    url: url.href,
+    sourceId: source.id,
+    source: String(source.label ?? ""),
+    topic: String(source.topic ?? ""),
+    publishedAt,
+    excerpt,
+  };
 }
-function dedupe(articles) { const seen = new Set(); return articles.filter(item => { if (seen.has(item.url)) return false; seen.add(item.url); return true; }); }
-function safeLabel(label) { return String(label ?? 'Source').replace(/[\r\n]/g, ' ').slice(0, 80); }
-function safeMessage(error) { return String(error?.message ?? 'Source unavailable').replace(/https?:\/\/\S+/gi, '[URL]').replace(/[\r\n]/g, ' ').slice(0, 180); }
+function dedupe(articles) {
+  const seen = new Set();
+  return articles.filter((item) => {
+    if (seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
+function safeLabel(label) {
+  return String(label ?? "Source")
+    .replace(/[\r\n]/g, " ")
+    .slice(0, 80);
+}
+function safeMessage(error) {
+  return String(error?.message ?? "Source unavailable")
+    .replace(/https?:\/\/\S+/gi, "[URL]")
+    .replace(/[\r\n]/g, " ")
+    .slice(0, 180);
+}

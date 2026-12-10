@@ -1,224 +1,377 @@
-import { test as nodeTest } from 'node:test'
-import { readFile } from 'node:fs/promises'
-import assert from 'node:assert/strict'
-import { JSDOM } from 'jsdom'
-import { mount } from '../web/app.js'
+import { test as nodeTest } from "node:test";
+import { readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { mount } from "../web/app.js";
 
-const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-const test = (name, body) => nodeTest(name, { timeout: 3000 }, body)
-const settle = () => new Promise(resolve => setImmediate(resolve))
+const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+const test = (name, body) => nodeTest(name, { timeout: 3000 }, body);
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const preferences = { sources: [{ id: 'ae1ac405-644a-4af4-8eb7-d14b5657ab6c', url: 'https://example.test/feed', kind: 'feed', label: 'Example', topic: 'Design' }], editionSize: 6, topics: { Design: 'normal' } }
-const story = (id, title = `Story ${id}`) => ({ id: `story-${id}`, title, url: 'https://example.test/article', source: 'Example', topic: 'Design', publishedAt: null, excerpt: 'A short excerpt.' })
-const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({ preferences: { value: structuredClone(preferences), revision: 'r1' }, preferenceError: null, feedback: { dismissedArticleIds: [] }, edition: { day: new Date().toISOString().slice(0, 10), mode: 'source', generatedAt: new Date().toISOString(), stories }, run: null, agentAvailable: true, warnings: [], limits: { maxSources: 20, minEditionSize: 1, maxEditionSize: 12, sourceKinds: ['auto', 'feed', 'page'], topicPreferences: ['normal', 'less', 'hide'] }, feedbackActions: ['not-interested', 'less-topic', 'reset-dismissed'] })
+const preferences = {
+  sources: [
+    {
+      id: "ae1ac405-644a-4af4-8eb7-d14b5657ab6c",
+      url: "https://example.test/feed",
+      kind: "feed",
+      label: "Example",
+      topic: "Design",
+    },
+  ],
+  editionSize: 6,
+  topics: { Design: "normal" },
+};
+const story = (id, title = `Story ${id}`) => ({
+  id: `story-${id}`,
+  title,
+  url: "https://example.test/article",
+  source: "Example",
+  topic: "Design",
+  publishedAt: null,
+  excerpt: "A short excerpt.",
+});
+const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
+  preferences: { value: structuredClone(preferences), revision: "r1" },
+  preferenceError: null,
+  feedback: { dismissedArticleIds: [] },
+  edition: {
+    day: new Date().toISOString().slice(0, 10),
+    mode: "source",
+    generatedAt: new Date().toISOString(),
+    stories,
+  },
+  run: null,
+  agentAvailable: true,
+  warnings: [],
+  limits: {
+    maxSources: 20,
+    minEditionSize: 1,
+    maxEditionSize: 12,
+    sourceKinds: ["auto", "feed", "page"],
+    topicPreferences: ["normal", "less", "hide"],
+  },
+  feedbackActions: ["not-interested", "less-topic", "reset-dismissed"],
+});
 
 function harness(t, initial = snapshot()) {
-  const dom = new JSDOM(html, { url: 'http://localhost', pretendToBeVisual: true })
-  t.after(() => dom.window.close())
-  const calls = []
-  let current = initial
-  let failure = null
-  let finishPrepare = null
-  let deferPrepare = false
+  const dom = new JSDOM(html, { url: "http://localhost", pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const calls = [];
+  let current = initial;
+  let failure = null;
+  let finishPrepare = null;
+  let deferPrepare = false;
   const fetch = async (url, options) => {
-    calls.push({ url, options, body: JSON.parse(options.body) })
-    const op = url.slice('/api/'.length)
-    if (op === 'prepare' && deferPrepare) {
-      current = structuredClone(current)
-      current.run = { state: 'starting', canStop: true }
-      await new Promise(resolve => { finishPrepare = resolve })
+    calls.push({ url, options, body: JSON.parse(options.body) });
+    const op = url.slice("/api/".length);
+    if (op === "prepare" && deferPrepare) {
+      current = structuredClone(current);
+      current.run = { state: "starting", canStop: true };
+      await new Promise((resolve) => {
+        finishPrepare = resolve;
+      });
     }
-    if (failure) { const result = failure; failure = null; return { status: 409, json: async () => result } }
-    if (op === 'stop') { current = structuredClone(current); current.run = null; finishPrepare?.() }
-    if (op === 'feedback' && options.body.includes('not-interested')) {
-      current = structuredClone(current)
-      current.feedback.dismissedArticleIds.push(JSON.parse(options.body).articleId)
+    if (failure) {
+      const result = failure;
+      failure = null;
+      return { status: 409, json: async () => result };
     }
-    if (op === 'preferences' && JSON.parse(options.body).revision !== current.preferences.revision) return { status: 409, json: async () => ({ ok: false, code: 'CONFLICT', message: 'revision changed' }) }
-    if (op === 'preferences') { current = structuredClone(current); current.preferences.value = JSON.parse(options.body).preferences; current.preferences.revision = 'r2' }
-    return { status: 200, json: async () => ({ ok: true, value: current }) }
-  }
-  const app = mount(dom.window.document, { fetch })
-  t.after(() => app.destroy())
-  return { dom, calls, app, fail(value) { failure = value }, update(value) { current = value }, deferPrepare() { deferPrepare = true } }
+    if (op === "stop") {
+      current = structuredClone(current);
+      current.run = null;
+      finishPrepare?.();
+    }
+    if (op === "feedback" && options.body.includes("not-interested")) {
+      current = structuredClone(current);
+      current.feedback.dismissedArticleIds.push(JSON.parse(options.body).articleId);
+    }
+    if (
+      op === "preferences" &&
+      JSON.parse(options.body).revision !== current.preferences.revision
+    )
+      return {
+        status: 409,
+        json: async () => ({
+          ok: false,
+          code: "CONFLICT",
+          message: "revision changed",
+        }),
+      };
+    if (op === "preferences") {
+      current = structuredClone(current);
+      current.preferences.value = JSON.parse(options.body).preferences;
+      current.preferences.revision = "r2";
+    }
+    return { status: 200, json: async () => ({ ok: true, value: current }) };
+  };
+  const app = mount(dom.window.document, { fetch });
+  t.after(() => app.destroy());
+  return {
+    dom,
+    calls,
+    app,
+    fail(value) {
+      failure = value;
+    },
+    update(value) {
+      current = value;
+    },
+    deferPrepare() {
+      deferPrepare = true;
+    },
+  };
 }
 
-test('unresolved agent ownership does not block requesting a source-only refresh', async t => {
-  const initial = snapshot()
-  initial.run = { state: 'unknown', canStop: true, error: 'Agent approval is unavailable' }
-  const h = harness(t, initial)
-  await settle()
-  const refresh = h.dom.window.document.querySelector('#refresh')
-  assert.equal(refresh.disabled, false)
-  refresh.click()
-  await settle()
-  assert.equal(h.calls.filter(call => call.url === '/api/prepare').length, 1)
-})
+test("unresolved agent ownership does not block requesting a source-only refresh", async (t) => {
+  const initial = snapshot();
+  initial.run = {
+    state: "unknown",
+    canStop: true,
+    error: "Agent approval is unavailable",
+  };
+  const h = harness(t, initial);
+  await settle();
+  const refresh = h.dom.window.document.querySelector("#refresh");
+  assert.equal(refresh.disabled, false);
+  refresh.click();
+  await settle();
+  assert.equal(h.calls.filter((call) => call.url === "/api/prepare").length, 1);
+});
 
-test('finite edition shows a lead, two supporting stories and remaining stories', async t => {
-  const h = harness(t)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(h.dom.window.document.querySelectorAll('.story').length, 4)
-  assert.equal(h.dom.window.document.querySelector('.lead h2').textContent, 'Story 1')
-  assert.equal(h.dom.window.document.querySelectorAll('.rest .story').length, 1)
-  assert.match(h.dom.window.document.querySelector('.edition-end').textContent, /4 stories/)
-  h.app.destroy()
-})
+test("finite edition shows a lead, two supporting stories and remaining stories", async (t) => {
+  const h = harness(t);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.dom.window.document.querySelectorAll(".story").length, 4);
+  assert.equal(h.dom.window.document.querySelector(".lead h2").textContent, "Story 1");
+  assert.equal(h.dom.window.document.querySelectorAll(".rest .story").length, 1);
+  assert.match(
+    h.dom.window.document.querySelector(".edition-end").textContent,
+    /4 stories/,
+  );
+  h.app.destroy();
+});
 
-test('zero and one story editions have useful end states', async t => {
-  const zero = harness(t, snapshot([]))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.match(zero.dom.window.document.querySelector('.edition-end-state').textContent, /No stories remain/)
-  zero.app.destroy()
-  const one = harness(t, snapshot([story(1)]))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(one.dom.window.document.querySelectorAll('.story').length, 1)
-  assert.match(one.dom.window.document.querySelector('.edition-end').textContent, /1 story/)
-  one.app.destroy()
-})
+test("zero and one story editions have useful end states", async (t) => {
+  const zero = harness(t, snapshot([]));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(
+    zero.dom.window.document.querySelector(".edition-end-state").textContent,
+    /No stories remain/,
+  );
+  zero.app.destroy();
+  const one = harness(t, snapshot([story(1)]));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(one.dom.window.document.querySelectorAll(".story").length, 1);
+  assert.match(
+    one.dom.window.document.querySelector(".edition-end").textContent,
+    /1 story/,
+  );
+  one.app.destroy();
+});
 
-test('article text stays inert and article links reject unsafe schemes', async t => {
-  const malicious = story(1, '<img src=x onerror=alert(1)>')
-  malicious.url = 'javascript:alert(1)'
-  const h = harness(t, snapshot([malicious]))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(h.dom.window.document.querySelector('img'), null)
-  assert.equal(h.dom.window.document.querySelector('.lead h2 a').getAttribute('href'), null)
-  assert.match(h.dom.window.document.querySelector('.lead h2').textContent, /<img/)
-  h.app.destroy()
-})
+test("article text stays inert and article links reject unsafe schemes", async (t) => {
+  const malicious = story(1, "<img src=x onerror=alert(1)>");
+  malicious.url = "javascript:alert(1)";
+  const h = harness(t, snapshot([malicious]));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.dom.window.document.querySelector("img"), null);
+  assert.equal(
+    h.dom.window.document.querySelector(".lead h2 a").getAttribute("href"),
+    null,
+  );
+  assert.match(h.dom.window.document.querySelector(".lead h2").textContent, /<img/);
+  h.app.destroy();
+});
 
-test('dismissal uses the revision contract and immediately removes the story', async t => {
-  const h = harness(t)
-  await new Promise(resolve => setImmediate(resolve))
-  h.dom.window.document.querySelector('.lead .story-actions button').click()
-  await new Promise(resolve => setImmediate(resolve))
-  const call = h.calls.find(entry => entry.url.endsWith('/feedback'))
-  assert.deepEqual(call.body, { revision: 'r1', articleId: 'story-1', action: 'not-interested' })
-  assert.equal(h.dom.window.document.querySelector('.lead h2').textContent, 'Story 2')
-  h.app.destroy()
-})
+test("dismissal uses the revision contract and immediately removes the story", async (t) => {
+  const h = harness(t);
+  await new Promise((resolve) => setImmediate(resolve));
+  h.dom.window.document.querySelector(".lead .story-actions button").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const call = h.calls.find((entry) => entry.url.endsWith("/feedback"));
+  assert.deepEqual(call.body, {
+    revision: "r1",
+    articleId: "story-1",
+    action: "not-interested",
+  });
+  assert.equal(h.dom.window.document.querySelector(".lead h2").textContent, "Story 2");
+  h.app.destroy();
+});
 
-test('reconnect polls status without launching a run, and failed cancellation stays visible', async t => {
-  const running = snapshot()
-  running.run = { state: 'running', canStop: true }
-  const h = harness(t, running)
-  await new Promise(resolve => setImmediate(resolve))
-  h.fail({ ok: false, code: 'UNAVAILABLE', message: 'offline' })
-  h.dom.window.document.dispatchEvent(new h.dom.window.Event('visibilitychange'))
-  await settle()
-  const before = h.calls.length
-  h.dom.window.dispatchEvent(new h.dom.window.Event('online'))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(h.calls.length, before + 1)
-  assert.equal(h.calls.at(-1).url, '/api/status')
-  assert.match(h.dom.window.document.querySelector('.warning').textContent, /being refreshed/)
-  h.fail({ ok: false, code: 'BUSY', message: 'run still stopping' })
-  h.dom.window.document.querySelector('#stop').click()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.match(h.dom.window.document.querySelector('#notices').textContent, /Could not stop/)
-  h.app.destroy()
-})
+test("reconnect polls status without launching a run, and failed cancellation stays visible", async (t) => {
+  const running = snapshot();
+  running.run = { state: "running", canStop: true };
+  const h = harness(t, running);
+  await new Promise((resolve) => setImmediate(resolve));
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "offline" });
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  const before = h.calls.length;
+  h.dom.window.dispatchEvent(new h.dom.window.Event("online"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.calls.length, before + 1);
+  assert.equal(h.calls.at(-1).url, "/api/status");
+  assert.match(
+    h.dom.window.document.querySelector(".warning").textContent,
+    /being refreshed/,
+  );
+  h.fail({ ok: false, code: "BUSY", message: "run still stopping" });
+  h.dom.window.document.querySelector("#stop").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(
+    h.dom.window.document.querySelector("#notices").textContent,
+    /Could not stop/,
+  );
+  h.app.destroy();
+});
 
-test('preference conflict preserves the draft and offers a reload', async t => {
-  const h = harness(t)
-  await new Promise(resolve => setImmediate(resolve))
-  h.dom.window.document.querySelector('#settings').click()
-  h.dom.window.document.querySelector('#sources input').value = 'My changed label'
-  h.dom.window.document.querySelector('#sources input').dispatchEvent(new h.dom.window.Event('input'))
-  const updated = snapshot()
-  updated.preferences.revision = 'r2'
-  updated.preferences.value.sources[0].label = 'Other editor'
-  h.update(updated)
-  h.dom.window.document.dispatchEvent(new h.dom.window.Event('visibilitychange'))
-  await settle()
-  h.dom.window.document.querySelector('#preferences-form').dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(h.dom.window.document.querySelector('#sources input').value, 'My changed label')
-  assert.equal(h.calls.find(call => call.url === '/api/preferences').body.revision, 'r1')
-  assert.equal(h.dom.window.document.querySelector('#draft-error').hidden, false)
-  assert.equal(h.dom.window.document.querySelector('#reload-preferences').hidden, false)
-  h.dom.window.document.querySelector('#reload-preferences').click()
-  await settle()
-  assert.equal(h.dom.window.document.querySelector('#sources input').value, 'Other editor')
-  h.app.destroy()
-})
+test("preference conflict preserves the draft and offers a reload", async (t) => {
+  const h = harness(t);
+  await new Promise((resolve) => setImmediate(resolve));
+  h.dom.window.document.querySelector("#settings").click();
+  h.dom.window.document.querySelector("#sources input").value = "My changed label";
+  h.dom.window.document
+    .querySelector("#sources input")
+    .dispatchEvent(new h.dom.window.Event("input"));
+  const updated = snapshot();
+  updated.preferences.revision = "r2";
+  updated.preferences.value.sources[0].label = "Other editor";
+  h.update(updated);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  h.dom.window.document
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    h.dom.window.document.querySelector("#sources input").value,
+    "My changed label",
+  );
+  assert.equal(
+    h.calls.find((call) => call.url === "/api/preferences").body.revision,
+    "r1",
+  );
+  assert.equal(h.dom.window.document.querySelector("#draft-error").hidden, false);
+  assert.equal(
+    h.dom.window.document.querySelector("#reload-preferences").hidden,
+    false,
+  );
+  h.dom.window.document.querySelector("#reload-preferences").click();
+  await settle();
+  assert.equal(
+    h.dom.window.document.querySelector("#sources input").value,
+    "Other editor",
+  );
+  h.app.destroy();
+});
 
+test("collection can be stopped while prepare is pending without a relaunch", async (t) => {
+  const h = harness(t);
+  await settle();
+  h.deferPrepare();
+  const doc = h.dom.window.document;
+  doc.querySelector("#refresh").click();
+  await settle();
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(doc.querySelector("#stop").hidden, false);
+  assert.equal(doc.querySelector("#stop").disabled, false);
+  doc.querySelector("#stop").click();
+  await settle();
+  assert.equal(h.calls.filter((call) => call.url === "/api/stop").length, 1);
+  assert.equal(doc.querySelector("#stop").hidden, true);
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  h.dom.window.dispatchEvent(new h.dom.window.Event("online"));
+  await settle();
+  assert.equal(h.calls.filter((call) => call.url === "/api/prepare").length, 1);
+});
 
-test('collection can be stopped while prepare is pending without a relaunch', async t => {
-  const h = harness(t)
-  await settle()
-  h.deferPrepare()
-  const doc = h.dom.window.document
-  doc.querySelector('#refresh').click()
-  await settle()
-  doc.dispatchEvent(new h.dom.window.Event('visibilitychange'))
-  await settle()
-  assert.equal(doc.querySelector('#stop').hidden, false)
-  assert.equal(doc.querySelector('#stop').disabled, false)
-  doc.querySelector('#stop').click()
-  await settle()
-  assert.equal(h.calls.filter(call => call.url === '/api/stop').length, 1)
-  assert.equal(doc.querySelector('#stop').hidden, true)
-  doc.dispatchEvent(new h.dom.window.Event('visibilitychange'))
-  h.dom.window.dispatchEvent(new h.dom.window.Event('online'))
-  await settle()
-  assert.equal(h.calls.filter(call => call.url === '/api/prepare').length, 1)
-})
-
-test('unknown and failed owned runs expose their error and retry Stop', async t => {
-  for (const state of ['unknown', 'failed']) {
-    const value = snapshot()
-    value.run = { state, canStop: true, error: 'Cancellation receipt missing' }
-    const h = harness(t, value)
-    await settle()
-    const doc = h.dom.window.document
-    assert.equal(doc.querySelector('#stop').hidden, false)
-    assert.match(doc.querySelector('#edition').textContent, /Cancellation receipt missing/)
-    assert.match(doc.querySelector('#edition').textContent, /Retry Stop/)
-    h.fail({ ok: false, code: 'UNAVAILABLE', message: 'offline' })
-    doc.querySelector('#stop').click()
-    await settle()
-    assert.equal(doc.querySelector('#stop').disabled, false)
-    assert.match(doc.querySelector('#edition').textContent, /Cancellation receipt missing/)
-    doc.querySelector('#stop').click()
-    await settle()
-    assert.equal(doc.querySelector('#stop').hidden, true)
+test("unknown and failed owned runs expose their error and retry Stop", async (t) => {
+  for (const state of ["unknown", "failed"]) {
+    const value = snapshot();
+    value.run = { state, canStop: true, error: "Cancellation receipt missing" };
+    const h = harness(t, value);
+    await settle();
+    const doc = h.dom.window.document;
+    assert.equal(doc.querySelector("#stop").hidden, false);
+    assert.match(
+      doc.querySelector("#edition").textContent,
+      /Cancellation receipt missing/,
+    );
+    assert.match(doc.querySelector("#edition").textContent, /Retry Stop/);
+    h.fail({ ok: false, code: "UNAVAILABLE", message: "offline" });
+    doc.querySelector("#stop").click();
+    await settle();
+    assert.equal(doc.querySelector("#stop").disabled, false);
+    assert.match(
+      doc.querySelector("#edition").textContent,
+      /Cancellation receipt missing/,
+    );
+    doc.querySelector("#stop").click();
+    await settle();
+    assert.equal(doc.querySelector("#stop").hidden, true);
   }
-})
+});
 
-test('settings allow blank topics and reject unsupported source URLs and field lengths', async t => {
-  const value = snapshot([ { ...story(1), topic: '' } ])
-  value.preferences.value.sources[0].topic = ''
-  const h = harness(t, value)
-  await settle()
-  const doc = h.dom.window.document
-  assert.equal(doc.querySelectorAll('.story-actions button')[1].disabled, true)
-  doc.querySelector('#settings').click()
-  const inputs = doc.querySelectorAll('#sources input')
-  assert.equal(inputs[2].required, false)
-  const edit = (input, value) => { input.value = value; input.dispatchEvent(new h.dom.window.Event('input')) }
-  const submit = () => doc.querySelector('#preferences-form').dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }))
-  for (const url of ['http://example.test', 'https://user:pass@example.test', 'https://example.test:8443']) {
-    edit(inputs[1], url)
-    submit()
-    await settle()
-    assert.equal(doc.querySelector('#draft-error').hidden, false)
-    assert.equal(h.calls.some(call => call.url === '/api/preferences'), false)
+test("settings allow blank topics and reject unsupported source URLs and field lengths", async (t) => {
+  const value = snapshot([{ ...story(1), topic: "" }]);
+  value.preferences.value.sources[0].topic = "";
+  const h = harness(t, value);
+  await settle();
+  const doc = h.dom.window.document;
+  assert.equal(doc.querySelectorAll(".story-actions button")[1].disabled, true);
+  doc.querySelector("#settings").click();
+  const inputs = doc.querySelectorAll("#sources input");
+  assert.equal(inputs[2].required, false);
+  const edit = (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new h.dom.window.Event("input"));
+  };
+  const submit = () =>
+    doc
+      .querySelector("#preferences-form")
+      .dispatchEvent(
+        new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+      );
+  for (const url of [
+    "http://example.test",
+    "https://user:pass@example.test",
+    "https://example.test:8443",
+  ]) {
+    edit(inputs[1], url);
+    submit();
+    await settle();
+    assert.equal(doc.querySelector("#draft-error").hidden, false);
+    assert.equal(
+      h.calls.some((call) => call.url === "/api/preferences"),
+      false,
+    );
   }
-  edit(inputs[1], 'https://example.test:443/feed')
-  edit(inputs[0], 'x'.repeat(101))
-  submit()
-  await settle()
-  assert.equal(h.calls.some(call => call.url === '/api/preferences'), false)
-  edit(inputs[0], 'Example')
-  edit(inputs[2], 'x'.repeat(61))
-  submit()
-  await settle()
-  assert.equal(h.calls.some(call => call.url === '/api/preferences'), false)
-  edit(inputs[2], '')
-  submit()
-  await settle()
-  assert.equal(doc.querySelector('#settings-dialog').open, false)
-  assert.equal(h.calls.find(call => call.url === '/api/preferences').body.preferences.sources[0].topic, '')
-})
+  edit(inputs[1], "https://example.test:443/feed");
+  edit(inputs[0], "x".repeat(101));
+  submit();
+  await settle();
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/preferences"),
+    false,
+  );
+  edit(inputs[0], "Example");
+  edit(inputs[2], "x".repeat(61));
+  submit();
+  await settle();
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/preferences"),
+    false,
+  );
+  edit(inputs[2], "");
+  submit();
+  await settle();
+  assert.equal(doc.querySelector("#settings-dialog").open, false);
+  assert.equal(
+    h.calls.find((call) => call.url === "/api/preferences").body.preferences.sources[0]
+      .topic,
+    "",
+  );
+});

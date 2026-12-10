@@ -1,74 +1,135 @@
-import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createStore } from './store.mjs';
-import { createAgent } from './agent.mjs';
-import { createNews } from './news.mjs';
-import { createSourceReader } from './sources.mjs';
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createStore } from "./store.mjs";
+import { createAgent } from "./agent.mjs";
+import { createNews } from "./news.mjs";
+import { createSourceReader } from "./sources.mjs";
 
-const web = new URL('../web/', import.meta.url);
-const files = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
-const fail = message => Object.assign(new Error(message), { code: 'INVALID' });
-const plain = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
-const dayFor = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const web = new URL("../web/", import.meta.url);
+const files = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
+const fail = (message) => Object.assign(new Error(message), { code: "INVALID" });
+const plain = (value) =>
+  value !== null &&
+  typeof value === "object" &&
+  Object.getPrototypeOf(value) === Object.prototype;
+const dayFor = (date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-export function createNewsServer({ news, now = () => new Date(), setTimer = setTimeout, clearTimer = clearTimeout, allowDevelopmentFrame = false }) {
-  const csp = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors file:" + (allowDevelopmentFrame ? ' http://localhost:5173' : '');
+export function createNewsServer({
+  news,
+  now = () => new Date(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  allowDevelopmentFrame = false,
+}) {
+  const csp =
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors file:" +
+    (allowDevelopmentFrame ? " http://localhost:5173" : "");
   const active = new Set();
   let closing = false;
   let timer;
   let attemptedDay;
   let closePromise;
-  const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000, keepAliveTimeout: 1000 }, (req, res) => {
-    active.add(req);
-    req.on('error', () => {});
-    res.once('close', () => active.delete(req));
-    const send = (status, body, type = 'application/json; charset=utf-8') => {
-      if (res.destroyed || res.writableEnded) return;
-      res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': csp });
-      res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
-    };
-    const refuse = (status, message = 'Invalid request') => {
-      res.setHeader('connection', 'close');
-      res.once('finish', () => req.destroy());
-      return send(status, { ok: false, code: 'INVALID', message });
-    };
-    const handle = async () => {
-      if (closing) return send(503, { ok: false, code: 'UNAVAILABLE', message: 'Server closing' });
-      const port = server.address()?.port;
-      const host = req.headers.host;
-      if (!port || ![`localhost:${port}`, `127.0.0.1:${port}`].includes(host)) return refuse(421, 'Invalid host');
-      if (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) return refuse(403, 'Invalid origin');
-      if (req.headers['sec-fetch-site'] === 'cross-site' || req.method === 'OPTIONS') return refuse(403);
-      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-      if (pathname.startsWith('/api/')) {
-        if (req.method !== 'POST' || req.headers['x-news'] !== '1' || !/^application\/json(?:\s*;\s*charset=utf-8)?\s*$/i.test(req.headers['content-type'] ?? '')) return refuse(403);
-        let body;
-        try { body = await readBody(req); } catch { return refuse(400); }
-        try {
-          const operation = pathname.slice(5);
-          validate(operation, body);
-          let value;
-          if (operation === 'status') value = await news.snapshot();
-          else if (operation === 'preferences') value = await news.savePreferences(body);
-          else if (operation === 'feedback') value = await news.feedback(body);
-          else if (operation === 'prepare') value = await news.prepare();
-          else value = await news.stop();
-          return send(200, { ok: true, value });
-        } catch (error) {
-          const code = ['INVALID', 'CONFLICT', 'BUSY', 'UNAVAILABLE'].includes(error?.code) ? error.code : 'INTERNAL';
-          const messages = { INVALID: 'Invalid request or local data', CONFLICT: 'Local data changed; reload before saving', BUSY: 'Preparation already running', UNAVAILABLE: 'Operation unavailable', INTERNAL: 'Operation failed' };
-          return send(200, { ok: false, code, message: messages[code] });
+  const server = createServer(
+    { requestTimeout: 10_000, headersTimeout: 10_000, keepAliveTimeout: 1000 },
+    (req, res) => {
+      active.add(req);
+      req.on("error", () => {});
+      res.once("close", () => active.delete(req));
+      const send = (status, body, type = "application/json; charset=utf-8") => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(status, {
+          "content-type": type,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "content-security-policy": csp,
+        });
+        res.end(
+          typeof body === "string" || Buffer.isBuffer(body)
+            ? body
+            : JSON.stringify(body),
+        );
+      };
+      const refuse = (status, message = "Invalid request") => {
+        res.setHeader("connection", "close");
+        res.once("finish", () => req.destroy());
+        return send(status, { ok: false, code: "INVALID", message });
+      };
+      const handle = async () => {
+        if (closing)
+          return send(503, {
+            ok: false,
+            code: "UNAVAILABLE",
+            message: "Server closing",
+          });
+        const port = server.address()?.port;
+        const host = req.headers.host;
+        if (!port || ![`localhost:${port}`, `127.0.0.1:${port}`].includes(host))
+          return refuse(421, "Invalid host");
+        if (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
+          return refuse(403, "Invalid origin");
+        if (req.headers["sec-fetch-site"] === "cross-site" || req.method === "OPTIONS")
+          return refuse(403);
+        const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+        if (pathname.startsWith("/api/")) {
+          if (
+            req.method !== "POST" ||
+            req.headers["x-news"] !== "1" ||
+            !/^application\/json(?:\s*;\s*charset=utf-8)?\s*$/i.test(
+              req.headers["content-type"] ?? "",
+            )
+          )
+            return refuse(403);
+          let body;
+          try {
+            body = await readBody(req);
+          } catch {
+            return refuse(400);
+          }
+          try {
+            const operation = pathname.slice(5);
+            validate(operation, body);
+            let value;
+            if (operation === "status") value = await news.snapshot();
+            else if (operation === "preferences")
+              value = await news.savePreferences(body);
+            else if (operation === "feedback") value = await news.feedback(body);
+            else if (operation === "prepare") value = await news.prepare();
+            else value = await news.stop();
+            return send(200, { ok: true, value });
+          } catch (error) {
+            const code = ["INVALID", "CONFLICT", "BUSY", "UNAVAILABLE"].includes(
+              error?.code,
+            )
+              ? error.code
+              : "INTERNAL";
+            const messages = {
+              INVALID: "Invalid request or local data",
+              CONFLICT: "Local data changed; reload before saving",
+              BUSY: "Preparation already running",
+              UNAVAILABLE: "Operation unavailable",
+              INTERNAL: "Operation failed",
+            };
+            return send(200, { ok: false, code, message: messages[code] });
+          }
         }
-      }
-      const file = Object.hasOwn(files, pathname) ? files[pathname] : null;
-      if (req.method !== 'GET' || !file) return refuse(404, 'Not found');
-      const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
-      return send(200, await readFile(new URL(file, web)), type);
-    };
-    handle().catch(() => send(500, { ok: false, code: 'INTERNAL', message: 'Operation failed' }));
-  });
+        const file = Object.hasOwn(files, pathname) ? files[pathname] : null;
+        if (req.method !== "GET" || !file) return refuse(404, "Not found");
+        const type = file.endsWith(".html")
+          ? "text/html; charset=utf-8"
+          : file.endsWith(".css")
+            ? "text/css; charset=utf-8"
+            : "text/javascript; charset=utf-8";
+        return send(200, await readFile(new URL(file, web)), type);
+      };
+      handle().catch(() =>
+        send(500, { ok: false, code: "INTERNAL", message: "Operation failed" }),
+      );
+    },
+  );
   async function daily() {
     if (closing) return;
     const today = dayFor(now());
@@ -76,51 +137,92 @@ export function createNewsServer({ news, now = () => new Date(), setTimer = setT
       attemptedDay = today;
       try {
         const snapshot = await news.snapshot();
-        const pending = snapshot.run && !['completed', 'failed', 'stopped'].includes(snapshot.run.state);
-        if (!closing && !pending && snapshot.edition?.day !== today && !snapshot.preferenceError && snapshot.preferences?.value?.sources?.length) await news.prepare();
+        const pending =
+          snapshot.run &&
+          !["completed", "failed", "stopped"].includes(snapshot.run.state);
+        if (
+          !closing &&
+          !pending &&
+          snapshot.edition?.day !== today &&
+          !snapshot.preferenceError &&
+          snapshot.preferences?.value?.sources?.length
+        )
+          await news.prepare();
       } catch {}
     }
     if (!closing) {
       const date = now();
-      const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+      const midnight = new Date(
+        date.getFullYear(),
+        date.getMonth(),
+        date.getDate() + 1,
+      );
       timer = setTimer(daily, Math.max(1, midnight.getTime() - date.getTime()));
       timer?.unref?.();
     }
   }
-  server.once('listening', daily);
+  server.once("listening", daily);
   const originalClose = server.close.bind(server);
-  server.close = callback => {
+  server.close = (callback) => {
     if (!closePromise) {
       closing = true;
       clearTimer(timer);
-      closePromise = Promise.resolve().then(() => news.close()).catch(() => {}).then(() => new Promise(resolve => {
-        originalClose(error => resolve(error));
-        for (const request of active) request.destroy();
-        server.closeIdleConnections();
-      }));
+      closePromise = Promise.resolve()
+        .then(() => news.close())
+        .catch(() => {})
+        .then(
+          () =>
+            new Promise((resolve) => {
+              originalClose((error) => resolve(error));
+              for (const request of active) request.destroy();
+              server.closeIdleConnections();
+            }),
+        );
     }
-    if (callback) closePromise.then(error => callback(error));
+    if (callback) closePromise.then((error) => callback(error));
     return server;
   };
   return server;
 }
 
 function validate(operation, value) {
-  if (!plain(value)) throw fail('Invalid body');
+  if (!plain(value)) throw fail("Invalid body");
   let required;
   let optional = [];
-  if (['status', 'prepare', 'stop'].includes(operation)) required = [];
-  else if (operation === 'preferences') {
-    required = ['revision', 'preferences'];
-    if (typeof value.revision !== 'string' || !value.revision || value.revision.length > 128 || !plain(value.preferences)) throw fail('Invalid preferences');
-  } else if (operation === 'feedback') {
-    required = ['revision', 'action'];
-    if (typeof value.revision !== 'string' || !value.revision || value.revision.length > 128 || !['not-interested', 'less-topic', 'reset-dismissed'].includes(value.action)) throw fail('Invalid feedback');
-    if (value.action === 'reset-dismissed') optional = ['articleId'];
-    else required.push('articleId');
-    if (Object.hasOwn(value, 'articleId') && (typeof value.articleId !== 'string' || !value.articleId || value.articleId.length > 256)) throw fail('Invalid article');
-  } else throw fail('Unknown operation');
-  if (required.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !required.includes(key) && !optional.includes(key))) throw fail('Invalid fields');
+  if (["status", "prepare", "stop"].includes(operation)) required = [];
+  else if (operation === "preferences") {
+    required = ["revision", "preferences"];
+    if (
+      typeof value.revision !== "string" ||
+      !value.revision ||
+      value.revision.length > 128 ||
+      !plain(value.preferences)
+    )
+      throw fail("Invalid preferences");
+  } else if (operation === "feedback") {
+    required = ["revision", "action"];
+    if (
+      typeof value.revision !== "string" ||
+      !value.revision ||
+      value.revision.length > 128 ||
+      !["not-interested", "less-topic", "reset-dismissed"].includes(value.action)
+    )
+      throw fail("Invalid feedback");
+    if (value.action === "reset-dismissed") optional = ["articleId"];
+    else required.push("articleId");
+    if (
+      Object.hasOwn(value, "articleId") &&
+      (typeof value.articleId !== "string" ||
+        !value.articleId ||
+        value.articleId.length > 256)
+    )
+      throw fail("Invalid article");
+  } else throw fail("Unknown operation");
+  if (
+    required.some((key) => !Object.hasOwn(value, key)) ||
+    Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))
+  )
+    throw fail("Invalid fields");
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -128,50 +230,77 @@ function readBody(req) {
     let size = 0;
     const cleanup = () => {
       clearTimeout(timer);
-      req.removeListener('data', data);
-      req.removeListener('end', end);
-      req.removeListener('error', error);
-      req.removeListener('aborted', aborted);
+      req.removeListener("data", data);
+      req.removeListener("end", end);
+      req.removeListener("error", error);
+      req.removeListener("aborted", aborted);
     };
-    const error = value => { cleanup(); req.pause(); reject(value); };
-    const aborted = () => error(fail('Request aborted'));
-    const data = chunk => {
+    const error = (value) => {
+      cleanup();
+      req.pause();
+      reject(value);
+    };
+    const aborted = () => error(fail("Request aborted"));
+    const data = (chunk) => {
       size += chunk.length;
-      if (size > 65536) return error(fail('Body too large'));
+      if (size > 65536) return error(fail("Body too large"));
       chunks.push(chunk);
     };
     const end = () => {
       cleanup();
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (!plain(body)) throw fail('Invalid body');
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!plain(body)) throw fail("Invalid body");
         resolve(body);
-      } catch (value) { reject(value); }
+      } catch (value) {
+        reject(value);
+      }
     };
-    const timer = setTimeout(() => error(fail('Body timed out')), 5000);
+    const timer = setTimeout(() => error(fail("Body timed out")), 5000);
     timer.unref();
-    req.on('data', data);
-    req.once('end', end);
-    req.once('error', error);
-    req.once('aborted', aborted);
+    req.on("data", data);
+    req.once("end", end);
+    req.once("error", error);
+    req.once("aborted", aborted);
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (
+  process.argv[1] &&
+  fileURLToPath(import.meta.url) === path.resolve(process.argv[1])
+) {
   const args = process.argv.slice(2);
   const values = {};
   let valid = args.length === 4;
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index];
-    if (!['--vault', '--port'].includes(key) || Object.hasOwn(values, key)) valid = false;
+    if (!["--vault", "--port"].includes(key) || Object.hasOwn(values, key))
+      valid = false;
     values[key] = args[index + 1];
   }
-  const vault = values['--vault'];
-  const port = Number(values['--port']);
-  if (!valid || !vault || !path.isAbsolute(vault) || !/^\d+$/.test(values['--port'] ?? '') || !Number.isInteger(port) || port < 1 || port > 65535) process.exit(2);
-  const news = createNews({ store: createStore(vault), sources: createSourceReader(), agent: createAgent() });
+  const vault = values["--vault"];
+  const port = Number(values["--port"]);
+  if (
+    !valid ||
+    !vault ||
+    !path.isAbsolute(vault) ||
+    !/^\d+$/.test(values["--port"] ?? "") ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  )
+    process.exit(2);
+  const news = createNews({
+    store: createStore(vault),
+    sources: createSourceReader(),
+    agent: createAgent(),
+  });
   const server = createNewsServer({ news });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
-  server.on('error', () => { process.exitCode = 1; server.close(); });
-  server.listen(port, '127.0.0.1');
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.once(signal, () => server.close());
+  server.on("error", () => {
+    process.exitCode = 1;
+    server.close();
+  });
+  server.listen(port, "127.0.0.1");
 }

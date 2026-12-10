@@ -1,22 +1,36 @@
 export function selectEdition(articles, preferences, dismissed = []) {
-  const blocked = new Set(dismissed), seen = new Set(), groups = new Map();
-  const newest = (a, b) => (Date.parse(b.publishedAt ?? '') || 0) - (Date.parse(a.publishedAt ?? '') || 0) || a.id.localeCompare(b.id);
+  const blocked = new Set(dismissed),
+    seen = new Set(),
+    groups = new Map();
+  const newest = (a, b) =>
+    (Date.parse(b.publishedAt ?? "") || 0) - (Date.parse(a.publishedAt ?? "") || 0) ||
+    a.id.localeCompare(b.id);
   for (const article of [...articles].sort(newest)) {
-    if (blocked.has(article.id) || seen.has(article.id) || preferences.topics[article.topic] === 'hide') continue;
+    if (
+      blocked.has(article.id) ||
+      seen.has(article.id) ||
+      preferences.topics[article.topic] === "hide"
+    )
+      continue;
     seen.add(article.id);
     const key = article.sourceId ?? article.source;
     const list = groups.get(key) ?? [];
     list.push(article);
     groups.set(key, list);
   }
-  const output = [], counts = new Map();
+  const output = [],
+    counts = new Map();
   while (output.length < preferences.editionSize) {
     let changed = false;
     for (const items of groups.values()) {
       let item;
       while (items.length) {
         const candidate = items.shift();
-        if (preferences.topics[candidate.topic] === 'less' && counts.has(candidate.topic)) continue;
+        if (
+          preferences.topics[candidate.topic] === "less" &&
+          counts.has(candidate.topic)
+        )
+          continue;
         item = candidate;
         break;
       }
