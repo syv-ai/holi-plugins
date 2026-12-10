@@ -2,14 +2,19 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createStore } from "./store.mjs";
+import { createStore, validSource } from "./store.mjs";
 import { createAgent } from "./agent.mjs";
 import { createNews } from "./news.mjs";
 import { createSourceReader } from "./sources.mjs";
 import { createReader } from "./reader.mjs";
 
 const web = new URL("../web/", import.meta.url);
-const files = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
+const files = {
+  "/": "index.html",
+  "/app.js": "app.js",
+  "/style.css": "style.css",
+  "/source-setup.js": "source-setup.js",
+};
 const fail = (message) => Object.assign(new Error(message), { code: "INVALID" });
 const plain = (value) =>
   value !== null &&
@@ -112,6 +117,11 @@ export function createNewsServer({
               value = await news.savePreferences(body);
             else if (operation === "feedback") value = await news.feedback(body);
             else if (operation === "prepare") value = await news.prepare();
+            else if (operation === "source-detect")
+              value = await news.detectSource(body.source, body.id);
+            else if (operation === "source-stop") value = await news.stop(body.id);
+            else if (operation === "source-preview")
+              value = await news.previewSource(body.source);
             else if (operation === "article")
               value = await reader.read(await findStory(body.articleId));
             else value = await news.stop();
@@ -215,7 +225,27 @@ function validate(operation, value) {
   let required;
   let optional = [];
   if (["status", "prepare", "stop"].includes(operation)) required = [];
-  else if (operation === "article") {
+  else if (["source-detect", "source-preview"].includes(operation)) {
+    required = operation === "source-detect" ? ["source", "id"] : ["source"];
+    if (
+      operation === "source-detect" &&
+      (typeof value.id !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          value.id,
+        ))
+    )
+      throw fail("Invalid setup identifier");
+    if (!validSource(value.source, { draft: true })) throw fail("Invalid source");
+  } else if (operation === "source-stop") {
+    required = ["id"];
+    if (
+      typeof value.id !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        value.id,
+      )
+    )
+      throw fail("Invalid setup identifier");
+  } else if (operation === "article") {
     required = ["articleId"];
     if (
       typeof value.articleId !== "string" ||

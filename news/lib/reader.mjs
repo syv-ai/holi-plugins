@@ -85,11 +85,11 @@ export function createReader({
     image(story) {
       const url = publicSourceUrl(story.url).href;
       return cached(images, url, 16, async () => {
-        const article = await load(story);
-        if (!article.image) return null;
+        const image = story.imageUrl ?? (await load(story)).image;
+        if (!image) return null;
         return schedule(async () => {
           try {
-            const response = await sources.read(article.image, {
+            const response = await sources.read(publicSourceUrl(image).href, {
               image: true,
               signal: controller.signal,
             });

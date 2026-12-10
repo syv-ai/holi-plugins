@@ -25,6 +25,37 @@ npm ci --ignore-scripts
 node lib/serve.mjs --vault /path/to/vault --port 43127
 ```
 
+## Add a source
+
+Open **Sources & settings → Add a source**. Paste a public HTTPS URL and optionally say
+what you want to follow. **Detect source** fills the source type, feed URL or XPath
+rules and shows a live preview of real matching items in the same modal. Open **Type &
+parameters** to change the result; edits refresh the preview. **Use source** adds it to
+the settings draft; **Save changes** makes it active.
+
+Detection prefers RSS/Atom feeds, including feeds advertised by HTML pages. Otherwise it
+proposes a web listing with a repeated-item XPath, item-relative title and link rules,
+and optional description, date and image rules. Single-page sources remain available for
+individual documents. For example,
+`https://huggingface.co/models?pipeline_tag=text-generation&sort=created` can produce
+individual model entries rather than one story for the whole models page.
+
+An optional prompt uses Holi’s separately approved agent for web-listing setup. The
+result must extract real items before it can be saved. If the agent is unavailable,
+automatic detection and manual rules still work, with a notice that the prompt was not
+applied. Feed contents are read as published; a setup prompt is not a continuous
+semantic filter. Saved rules run without an agent on refresh.
+
+Listings fetch one page, not linked pages or subsequent pagination. Only server-rendered
+HTML is supported: no JavaScript execution, authentication or paywall bypass. Invalid or
+empty selections show errors instead of looking like a successful empty refresh. New
+listing URLs receive a durable first-seen time and rise ahead of already observed items;
+undated items say **First seen**, not an invented publication date. The initial scan is
+the baseline, and older readable items can remain in finite editions. Observation
+history is bounded to the most recent 5,000 identities, not an unlimited archive.
+
+See [the listing setup decision](docs/adr/0003-preview-configured-source-listings.md).
+
 ## Local data and refresh
 
 Configure sources and topics in News. Data lives under the vault's `.holi/news`, not in
@@ -34,8 +65,11 @@ editable files are:
 - `preferences.local.json`:
   `{"value":{"sources":[],"editionSize":6,"topics":{}},"revision":"an-edit-marker"}`.
   Each source has `id` (a unique UUID), `url` (a public HTTPS URL), `kind` (`auto`,
-  `feed`, or `page`), `label`, and `topic` (blank is allowed). Edition size is 1–12;
-  topic preferences are `normal`, `less`, or `hide`.
+  `feed`, `listing`, or `page`), `label`, and `topic` (blank is allowed). Sources may
+  also have a `prompt` (up to 2,000 characters); listing sources require `selectors`
+  with `items`, `title` and `link` XPath strings and optional `description`, `date` and
+  `image` expressions (up to 1,000 characters each). Edition size is 1–12; topic
+  preferences are `normal`, `less`, or `hide`.
 - `feedback.local.json`: `{"dismissedArticleIds":[]}`.
 
 You may edit these files while News is running; preserve the JSON shape and private
@@ -43,8 +77,9 @@ permissions. Every byte change, including whitespace, changes the revision used 
 conflict protection. Reload News before saving if a file changed externally. Invalid
 JSON or schema blocks saves and preparation, retains the process's last-valid
 preferences/feedback, and leaves a valid edition readable. Repair the file and reload.
-Do not manually edit edition, attempt, or input/result artifacts. Agent-created result
-files must also have `0600` permissions; unsafe files are rejected rather than trusted.
+Do not manually edit edition, attempt, listing observation, or input/result artifacts.
+Agent-created result files must also have `0600` permissions; unsafe files are rejected
+rather than trusted.
 
 News refreshes on request and may prepare once per local day while its server is
 running. It is not always-on: Holi controls the sidebar server's lifetime, and there is

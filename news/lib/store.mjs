@@ -2,6 +2,7 @@ import { createStorage } from "./storage.mjs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { publicSourceUrl } from "./sources.mjs";
+import { validSelectors } from "./listings.mjs";
 
 const defaults = { sources: [], editionSize: 6, topics: {} };
 const UUID =
@@ -12,6 +13,7 @@ const limits = {
   "feedback.local.json": 65536,
   "edition.local.json": 524288,
   "attempt.local.json": 65536,
+  "listing-seen.local.json": 524288,
 };
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const object = (value) =>
@@ -42,6 +44,28 @@ const iso = (value) =>
   Number.isFinite(Date.parse(value));
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 
+export function validSource(s, { draft = false } = {}) {
+  if (
+    !exact(s, ["id", "url", "kind", "label", "topic"], ["prompt", "selectors"]) ||
+    typeof s.id !== "string" ||
+    !UUID.test(s.id) ||
+    !text(s.label, 100) ||
+    (!draft && !s.label.trim()) ||
+    !(s.topic === "" || topic(s.topic)) ||
+    !["auto", "feed", "page", "listing"].includes(s.kind) ||
+    !text(s.url, 2048) ||
+    (s.prompt !== undefined && !text(s.prompt, 2000)) ||
+    (s.kind === "listing" ? !validSelectors(s.selectors) : s.selectors !== undefined)
+  )
+    return false;
+  try {
+    publicSourceUrl(s.url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validPreferences(v) {
   if (
     !exact(v, ["sources", "editionSize", "topics"]) ||
@@ -56,14 +80,14 @@ function validPreferences(v) {
   const ids = new Set();
   for (const s of v.sources) {
     if (
-      !exact(s, ["id", "url", "kind", "label", "topic"]) ||
+      !validSource(s) ||
       typeof s.id !== "string" ||
       !UUID.test(s.id) ||
       ids.has(s.id) ||
       !text(s.label, 100) ||
       !s.label.trim() ||
       !(s.topic === "" || topic(s.topic)) ||
-      !["auto", "feed", "page"].includes(s.kind) ||
+      !["auto", "feed", "page", "listing"].includes(s.kind) ||
       !text(s.url, 2048)
     )
       return false;
@@ -111,7 +135,7 @@ function validEdition(v) {
       !exact(
         s,
         ["id", "title", "url", "source", "topic", "publishedAt", "excerpt"],
-        ["sourceId"],
+        ["sourceId", "imageUrl", "discoveredAt"],
       ) ||
       !text(s.id, 256) ||
       !s.id ||
@@ -128,6 +152,15 @@ function validEdition(v) {
       const owner = v.sources?.find((source) => source.id === s.sourceId);
       if (!owner || owner.label !== s.source || owner.topic !== s.topic) return false;
     }
+    if (s.discoveredAt !== undefined && !iso(s.discoveredAt)) return false;
+    if (s.imageUrl !== undefined) {
+      try {
+        if (!text(s.imageUrl, 2048)) return false;
+        publicSourceUrl(s.imageUrl);
+      } catch {
+        return false;
+      }
+    }
     ids.add(s.id);
     try {
       return text(s.url, 2048) && Boolean(publicSourceUrl(s.url));
@@ -143,6 +176,7 @@ function validAttempt(v) {
       v,
       ["id", "day", "inputHash", "inputRevision", "name", "launchState", "runId"],
       [
+        "purpose",
         "contentHash",
         "inputContentHash",
         "retired",
@@ -150,6 +184,7 @@ function validAttempt(v) {
         "stopUnconfirmed",
       ],
     ) &&
+      (v.purpose === undefined || v.purpose === "source-setup") &&
       ["contentHash", "inputContentHash"].every(
         (key) => !Object.hasOwn(v, key) || digest(v[key]),
       ) &&
@@ -270,6 +305,40 @@ export function createStore(vault) {
   }
   const api = {
     root: path.join(".holi", "news"),
+    observeListings: (articles, sources, timestamp) =>
+      serialized(() =>
+        withDirectory(async (directory) => {
+          if (!iso(timestamp)) throw fail("INVALID", "Invalid observation time");
+          const saved = await readFileJson(directory, "listing-seen.local.json", []);
+          if (
+            !Array.isArray(saved) ||
+            saved.length > 5000 ||
+            saved.some(
+              (row) =>
+                !exact(row, ["key", "at"]) || !text(row.key, 100) || !iso(row.at),
+            )
+          )
+            throw fail("INVALID", "Invalid listing observation data");
+          const known = new Map(saved.map((row) => [row.key, row.at]));
+          const listingIds = new Set(
+            sources
+              .filter((source) => source.kind === "listing")
+              .map((source) => source.id),
+          );
+          const result = articles.map((item) => {
+            if (!listingIds.has(item.sourceId)) return item;
+            const key = item.sourceId + ":" + item.id;
+            if (!known.has(key)) known.set(key, timestamp);
+            return { ...item, discoveredAt: known.get(key) };
+          });
+          await atomic(
+            directory,
+            "listing-seen.local.json",
+            Array.from(known, ([key, at]) => ({ key, at })).slice(-5000),
+          );
+          return result;
+        }),
+      ),
     read: () => withDirectory(snapshot),
     writePreferences: (expected, value) =>
       serialized(() =>

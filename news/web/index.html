@@ -72,6 +72,128 @@
           </div>
         </form>
       </dialog>
+      <dialog id="source-dialog" aria-labelledby="source-title">
+        <form id="source-form" class="source-setup">
+          <header class="dialog-head">
+            <h2 id="source-title">Set up a source</h2>
+            <button id="source-close" type="button" class="quiet">Cancel</button>
+          </header>
+          <div class="source-setup-grid">
+            <div class="source-controls">
+              <label class="field"
+                >URL<input
+                  id="source-url"
+                  type="url"
+                  maxlength="2048"
+                  required
+                  placeholder="https://…"
+              /></label>
+              <label class="field"
+                >What would you like to follow?
+                <span class="field-hint"
+                  >Optional. Describe the items or filters you want.</span
+                ><textarea
+                  id="source-prompt"
+                  maxlength="2000"
+                  rows="3"
+                  placeholder="New models matching the filters on this page"
+                ></textarea>
+              </label>
+              <p class="field-hint">
+                An optional prompt uses your approved Holi agent; page text may be sent
+                to its provider.
+              </p>
+              <button id="source-detect" type="button" class="primary">
+                Detect source
+              </button>
+              <details id="source-parameters">
+                <summary>Type &amp; parameters</summary>
+                <label class="field"
+                  >Source type<select id="source-kind">
+                    <option value="auto">Detect automatically</option>
+                    <option value="feed">RSS / Atom feed</option>
+                    <option value="listing">Web listing · XPath</option>
+                    <option value="page">Single page</option>
+                  </select></label
+                >
+                <label class="field"
+                  >Label<input id="source-label" maxlength="100"
+                /></label>
+                <label class="field"
+                  >Topic <span class="field-hint">Optional</span
+                  ><input id="source-topic" maxlength="60"
+                /></label>
+                <div id="source-xpaths" hidden>
+                  <p class="field-hint">
+                    Items selects the repeated containers. All other XPath 1.0
+                    expressions are relative to each item. Link and image rules usually
+                    select @href and @src.
+                  </p>
+                  <label class="field"
+                    >Items XPath<input
+                      id="xpath-items"
+                      maxlength="1000"
+                      placeholder="//article"
+                  /></label>
+                  <label class="field"
+                    >Title XPath<input
+                      id="xpath-title"
+                      maxlength="1000"
+                      placeholder=".//h2"
+                  /></label>
+                  <label class="field"
+                    >Link XPath<input
+                      id="xpath-link"
+                      maxlength="1000"
+                      placeholder=".//a/@href"
+                  /></label>
+                  <label class="field"
+                    >Description XPath <span class="field-hint">Optional</span
+                    ><input id="xpath-description" maxlength="1000"
+                  /></label>
+                  <label class="field"
+                    >Date XPath <span class="field-hint">Optional</span
+                    ><input
+                      id="xpath-date"
+                      maxlength="1000"
+                      placeholder=".//time/@datetime"
+                  /></label>
+                  <label class="field"
+                    >Image XPath <span class="field-hint">Optional</span
+                    ><input id="xpath-image" maxlength="1000" placeholder=".//img/@src"
+                  /></label>
+                </div>
+              </details>
+            </div>
+            <section
+              id="source-preview"
+              class="source-preview"
+              aria-label="Source preview"
+              aria-live="polite"
+            >
+              <h3>Live preview</h3>
+              <p id="source-status" role="status">
+                Add a URL to see real items before saving.
+              </p>
+              <div id="source-preview-loading" hidden>
+                <span class="skeleton"></span><span class="skeleton short"></span>
+              </div>
+              <ol id="source-preview-items"></ol>
+              <button id="source-retry" type="button" class="secondary" hidden>
+                Retry preview
+              </button>
+            </section>
+          </div>
+          <div class="dialog-actions">
+            <span class="field-hint">Use source adds it to your settings draft.</span
+            ><button id="source-stop" type="button" class="secondary" hidden>
+              Stop detection</button
+            ><button id="source-use" type="submit" class="primary" disabled>
+              Use source
+            </button>
+          </div>
+        </form>
+      </dialog>
       <div id="loading" class="loading" role="status" hidden>
         <span class="skeleton"></span><span class="skeleton short"></span
         ><span class="skeleton"></span>

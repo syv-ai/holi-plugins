@@ -3,6 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { parseDocument } from "htmlparser2";
 import ipaddr from "ipaddr.js";
+import { runListing, validSelectors } from "./listings.mjs";
 
 const MAX_SOURCES = 20;
 const MAX_CANDIDATES = 120;
@@ -20,7 +21,117 @@ export function createSourceReader({
   request = requestPinned,
   now = () => Date.now(),
 } = {}) {
-  return { collect: (sources, options = {}) => collect(sources, options), read };
+  return {
+    collect: (sources, options = {}) => collect(sources, options),
+    read,
+    inspect,
+  };
+
+  async function inspect(
+    source,
+    { detect = false, signal, budget = { bytes: 0 } } = {},
+  ) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    const timer = setTimeout(cancel, TOTAL_MS);
+    try {
+      const deadline = now() + TOTAL_MS;
+      const initial = publicSourceUrl(source.url);
+      let first = await fetchText(
+        initial,
+        controller.signal,
+        deadline,
+        deadline,
+        budget,
+      );
+      let kind = source.kind;
+      if (detect) {
+        if (/html/i.test(first.type)) {
+          const feedUrl = discoverFeed(first.url, first.text);
+          if (feedUrl)
+            first = await fetchText(
+              feedUrl,
+              controller.signal,
+              deadline,
+              deadline,
+              budget,
+            );
+          kind = feedUrl ? "feed" : "listing";
+        } else kind = "feed";
+      }
+      if (kind === "feed") {
+        const items = parseFeed(first.text, first.url, source);
+        if (!items.length) throw new Error("No feed entries found");
+        return {
+          source: {
+            ...source,
+            url: first.url.href,
+            kind,
+            label: source.label || first.url.hostname,
+          },
+          items,
+          total: items.length,
+        };
+      }
+      if (kind === "page") {
+        const items = pageArticles(first.url, first.text, source);
+        return {
+          source: { ...source, url: first.url.href, kind },
+          items,
+          total: items.length,
+        };
+      }
+      if (kind !== "listing" || (!detect && !validSelectors(source.selectors)))
+        throw new Error("Invalid listing rules");
+      const listing = await runListing(
+        {
+          html: first.text,
+          url: first.url.href,
+          selectors: detect ? undefined : source.selectors,
+          detect,
+        },
+        { signal: controller.signal },
+      );
+      const items = listing.items.flatMap((item) => {
+        try {
+          const url = publicSourceUrl(item.url);
+          const result = article(
+            url,
+            item.title,
+            source,
+            item.excerpt,
+            item.publishedAt,
+          );
+          if (item.imageUrl) {
+            try {
+              result.imageUrl = publicSourceUrl(item.imageUrl).href;
+            } catch {}
+          }
+          return [result];
+        } catch {
+          return [];
+        }
+      });
+      return {
+        source: {
+          ...source,
+          url: first.url.href,
+          kind: "listing",
+          label: source.label || listing.label || first.url.hostname,
+          selectors: listing.selectors,
+        },
+        items,
+        total: listing.total,
+        sample: listing.sample,
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      controller.abort();
+    }
+  }
 
   async function read(value, { image = false, signal } = {}) {
     const controller = new AbortController();
@@ -94,6 +205,14 @@ export function createSourceReader({
     if (signal?.aborted) cancel();
     const timer = setTimeout(cancel, Math.max(0, sourceDeadline - now()));
     try {
+      if (source.kind === "listing") {
+        const result = await inspect(source, { signal: owned.signal, budget: state });
+        if (!result.items.length)
+          throw new Error(
+            "Listing rules matched no usable items; review the source preview",
+          );
+        return result.items;
+      }
       const initial = publicSourceUrl(source?.url);
       const first = await fetchText(
         initial,

@@ -698,3 +698,115 @@ legend {
     font-size: 17px;
   }
 }
+
+#source-dialog {
+  width: min(960px, calc(100vw - 24px));
+}
+.source-setup {
+  padding: 24px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.source-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  max-height: calc(90vh - 180px);
+  overflow: auto;
+  gap: 28px;
+}
+.source-controls {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+.source-controls textarea {
+  font: inherit;
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px;
+}
+.source-controls details > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.source-controls details .field {
+  margin-top: 12px;
+}
+.source-preview {
+  min-width: 0;
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+.source-preview h3 {
+  margin-top: 0;
+  font:
+    500 24px Georgia,
+    serif;
+}
+.source-preview p {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.source-preview ol {
+  list-style: none;
+  padding: 0;
+  max-height: 420px;
+  overflow: auto;
+}
+.source-preview li {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.source-preview a {
+  color: var(--ink);
+  font:
+    500 18px/1.35 Georgia,
+    serif;
+  overflow-wrap: anywhere;
+}
+.source-preview small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .source-setup {
+    padding: 18px;
+  }
+  .source-setup-grid {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .source-preview {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 20px 0 0;
+  }
+}
+
+#source-use {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 680px) {
+  .source-controls {
+    display: contents;
+  }
+  .source-setup-grid {
+    gap: 14px;
+  }
+  .source-preview {
+    order: 1;
+  }
+  #source-parameters {
+    order: 2;
+  }
+}

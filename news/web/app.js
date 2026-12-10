@@ -1,3 +1,5 @@
+import { createSourceEditor } from "./source-setup.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const API = "/api/";
 
@@ -22,6 +24,14 @@ export function mount(root = document, options = {}) {
   let readerGeneration = 0;
   let readerFocus = null;
   let editionSignature = null;
+  const sourceEditor = createSourceEditor(root, {
+    getSnapshot: () => state.snapshot,
+    request: async (operation, body = {}) => {
+      const result = await call(operation, body);
+      render();
+      return result;
+    },
+  });
 
   function text(tag, value, className) {
     const node = root.createElement(tag);
@@ -52,7 +62,7 @@ export function mount(root = document, options = {}) {
       error.code = result?.code || "UNAVAILABLE";
       throw error;
     }
-    if (op !== "article") state.snapshot = result.value;
+    if (!["article", "source-preview"].includes(op)) state.snapshot = result.value;
     state.connected = true;
     return result.value;
   }
@@ -146,7 +156,7 @@ export function mount(root = document, options = {}) {
     const heading = text("h1", story.title);
     const attribution = text(
       "p",
-      story.source + " · " + formatDate(story.publishedAt),
+      story.source + " · " + formatStoryDate(story),
       "reader-meta",
     );
     const hero = root.createElement("div");
@@ -227,7 +237,7 @@ export function mount(root = document, options = {}) {
     meta.className = "story-meta";
     const topic = text("span", story.topic, "topic");
     const source = text("span", story.source);
-    const date = text("time", formatDate(story.publishedAt));
+    const date = text("time", formatStoryDate(story));
     if (story.publishedAt) date.dateTime = story.publishedAt;
     meta.append(topic, source, date);
     card.append(meta);
@@ -264,6 +274,14 @@ export function mount(root = document, options = {}) {
     return card;
   }
 
+  function formatStoryDate(story) {
+    return story.publishedAt
+      ? formatDate(story.publishedAt)
+      : story.discoveredAt
+        ? "First seen " + formatDate(story.discoveredAt)
+        : "Date unavailable";
+  }
+
   function formatDate(value) {
     if (!value) return "Date unavailable";
     const date = new Date(value);
@@ -291,7 +309,8 @@ export function mount(root = document, options = {}) {
     $("#settings", root).disabled = state.busy;
     $("#loading", root).hidden =
       Boolean(snapshot?.edition) || !(state.busy || state.preparing);
-    const signature = JSON.stringify([snapshot, state.busy, state.preparing]);
+    const { sourceSetup, ...editionSnapshot } = snapshot || {};
+    const signature = JSON.stringify([editionSnapshot, state.busy, state.preparing]);
     if (signature === editionSignature) return;
     editionSignature = signature;
     edition.replaceChildren();
@@ -562,13 +581,25 @@ export function mount(root = document, options = {}) {
       const kindLabel = root.createElement("label");
       kindLabel.textContent = "Source type";
       const kind = root.createElement("select");
-      for (const value of ["auto", "feed", "page"]) kind.append(option(value, value));
+      for (const value of ["auto", "feed", "page", "listing"])
+        kind.append(option(value, value));
       kind.value = source.kind;
       kind.addEventListener("change", () => {
         source.kind = kind.value;
       });
       kindLabel.append(kind);
       row.append(kindLabel);
+      row.append(
+        button(
+          "Configure & preview",
+          () =>
+            sourceEditor.open(source, (updated) => {
+              state.draft.sources[index] = updated;
+              renderSettings();
+            }),
+          "secondary",
+        ),
+      );
       row.append(
         button(
           "Remove source",
@@ -718,14 +749,10 @@ export function mount(root = document, options = {}) {
   $("#cancel-settings", root).addEventListener("click", closeDialog);
   $("#add-source", root).addEventListener("click", () => {
     if (!state.draft || state.draft.sources.length >= 20) return;
-    state.draft.sources.push({
-      id: crypto.randomUUID(),
-      url: "",
-      kind: "auto",
-      label: "",
-      topic: "",
+    sourceEditor.open(null, (source) => {
+      state.draft.sources.push(source);
+      renderSettings();
     });
-    renderSettings();
   });
   $("#preferences-form", root).addEventListener("submit", savePreferences);
   $("#edition-size", root).addEventListener("input", (event) => {
@@ -756,6 +783,7 @@ export function mount(root = document, options = {}) {
     destroy() {
       state.stopped = true;
       readerGeneration++;
+      sourceEditor.destroy();
       timers.clearInterval(state.timer);
       root.removeEventListener("visibilitychange", poll);
       root.defaultView?.removeEventListener("online", reconnect);
