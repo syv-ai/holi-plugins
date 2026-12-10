@@ -3,8 +3,10 @@
   "name": "News",
   "version": "0.1.0",
   "description": "A daily curated edition from sources you choose.",
-  "sidebar": {"label": "News", "icon": "newspaper"},
-  "serve": ["node", "lib/serve.mjs", "--vault", "{vault}", "--port", "{port}"],
+  "sidebar": {
+    "label": "News", "icon": "newspaper",
+    "serve": ["node", "lib/serve.mjs", "--vault", "{vault}", "--port", "{port}"]
+  },
   "agent": {"allow": []},
   "setup": ["npm", "ci", "--omit=dev", "--ignore-scripts"]
 }

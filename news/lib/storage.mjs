@@ -10,7 +10,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 let native;
 
 async function bindings() {
-  if (!['darwin', 'linux'].includes(process.platform)) throw fail('UNAVAILABLE', 'Secure News storage requires macOS or Linux');
+  if (!['darwin', 'linux'].includes(process.platform)) throw fail('UNAVAILABLE', 'Secure News storage requires macOS or glibc Linux');
   native ??= import('koffi').then(({ default: koffi }) => {
     const libc = koffi.load(process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6');
     const wrap = declaration => {
@@ -25,13 +25,15 @@ async function bindings() {
         return result;
       };
     };
+    const open = wrap('int openat(int dirfd, const char *path, int flags, ...)');
+    const closeOnExec = process.platform === 'darwin' ? 0x1000000 : 0x80000;
     return {
-      open: wrap('int openat(int dirfd, const char *path, int flags, unsigned int mode)'),
+      open: (fd, name, flags, mode) => open(fd, name, flags | closeOnExec, 'unsigned int', mode),
       mkdir: wrap('int mkdirat(int dirfd, const char *path, unsigned int mode)'),
       rename: wrap('int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath)'),
       unlink: wrap('int unlinkat(int dirfd, const char *path, int flags)'),
     };
-  }).catch(() => { throw fail('UNAVAILABLE', 'Secure News storage native support is unavailable; reinstall News dependencies on supported macOS or Linux'); });
+  }).catch(() => { throw fail('UNAVAILABLE', 'Secure News storage native support is unavailable; reinstall News dependencies on supported macOS or glibc Linux'); });
   return native;
 }
 
@@ -91,6 +93,7 @@ export function createStorage(vault) {
         read: raw,
         async replace(name, data, max, beforeRename) {
           child(name);
+          if (data.length > max) throw fail('INVALID', 'Stored data is too large');
           const temp = `.${randomUUID()}.local.tmp`;
           let file;
           try {
@@ -112,13 +115,16 @@ export function createStorage(vault) {
             native.rename(anchor, temp, anchor, name);
             await sync(anchor);
           } finally {
-            if (file !== undefined) await close(file);
-            try { native.unlink(anchor, temp, 0); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+            try { if (file !== undefined) await close(file); } finally {
+              try { native.unlink(anchor, temp, 0); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+            }
           }
         },
       });
     } finally {
-      for (const fd of handles.reverse()) await close(fd);
+      const results = await Promise.allSettled(handles.reverse().map(fd => close(fd)));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
     }
   };
 }

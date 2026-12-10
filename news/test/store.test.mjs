@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, lstat, symlink, rm, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, lstat, symlink, rm, link, rename, readdir, chmod } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createStore } from '../lib/store.mjs';
+import { createStorage } from '../lib/storage.mjs';
+import { createNews } from '../lib/news.mjs';
 
 async function fixture() {
   const vault = await mkdtemp(path.join(os.tmpdir(), 'news-store-'));
@@ -127,19 +129,22 @@ test('never exposes malformed edition or attempt records to callers', async () =
 
 test('refuses symlink and hardlinked data files and oversized immutable artifacts', async () => {
   const { vault, store } = await fixture();
-  await store.read();
+  const revision = (await store.read()).preferences.revision;
   const outside = path.join(vault, 'outside.json');
-  await writeFile(outside, '{}');
+  await writeFile(outside, '{}', { mode: 0o600 });
   const file = path.join(vault, store.root, 'preferences.local.json');
   await symlink(outside, file);
   await assert.rejects(store.read());
+  await assert.rejects(store.writePreferences(revision, prefs()));
   await rm(file);
   await link(outside, file);
-  await assert.rejects(store.read());
+  await assert.rejects(store.read(), { code: 'INVALID' });
+  await assert.rejects(store.writePreferences(revision, prefs()), { code: 'INVALID' });
+  assert.equal(await readFile(outside, 'utf8'), '{}');
   await rm(file);
   const id = randomUUID();
   const artifact = path.join(vault, store.artifactPath('input', id));
-  await writeFile(artifact, 'x'.repeat(262145));
+  await writeFile(artifact, 'x'.repeat(262145), { mode: 0o600 });
   await assert.rejects(store.readArtifact('input', id), { code: 'INVALID' });
   await assert.rejects(store.writeArtifact('input', id, {}), { code: 'INVALID' });
 });
@@ -147,7 +152,129 @@ test('refuses symlink and hardlinked data files and oversized immutable artifact
 
 test('refuses FIFO data files without blocking the storage reader', { timeout: 5000, skip: process.platform === 'win32' }, async () => {
   const { vault, store } = await fixture();
-  await store.read();
-  await promisify(execFile)('mkfifo', [path.join(vault, store.root, 'preferences.local.json')]);
+  const revision = (await store.read()).preferences.revision;
+  const file = path.join(vault, store.root, 'preferences.local.json');
+  await promisify(execFile)('mkfifo', ['-m', '600', file]);
   await assert.rejects(store.read(), { code: 'INVALID' });
+  await assert.rejects(store.writePreferences(revision, prefs()), { code: 'INVALID' });
+  assert.ok((await lstat(file)).isFIFO());
+});
+
+
+test('round-trips edition source ownership and attempt retirement and stop confirmations', async () => {
+  const { store } = await fixture();
+  const source = { id: randomUUID(), url: 'https://news.example/feed', kind: 'feed', label: 'News', topic: '' };
+  const story = { id: 'article', title: 'Headline', url: 'https://news.example/article', sourceId: source.id, source: source.label, topic: '', publishedAt: null, excerpt: 'Collected text' };
+  const edition = { day: '2026-01-01', mode: 'source', generatedAt: '2026-01-01T00:00:00.000Z', sources: [source], sourceRevision: 'a'.repeat(64), stories: [story] };
+  assert.deepEqual((await store.writeEdition(edition)).edition, edition);
+  const id = randomUUID();
+  const attempt = { id, day: edition.day, inputHash: 'b'.repeat(64), contentHash: 'c'.repeat(64), inputRevision: (await store.read()).preferences.revision, name: `news-${edition.day}-${id}`, launchState: 'starting', runId: null, retired: false, stopUnconfirmed: false, stopConfirmed: false };
+  await store.writeAttempt(attempt);
+  assert.deepEqual((await store.read()).attempt, attempt);
+  const stopping = { ...attempt, runId: 'owned-run', launchState: 'running', stopUnconfirmed: true };
+  await store.writeAttempt(stopping);
+  assert.deepEqual((await store.read()).attempt, stopping);
+  const retired = { ...stopping, retired: true, stopUnconfirmed: false, stopConfirmed: true, inputContentHash: 'd'.repeat(64) };
+  await store.writeAttempt(retired);
+  assert.deepEqual((await store.read()).attempt, retired);
+  for (const changed of [
+    { sources: [{ ...source, id: 'not-a-uuid' }] },
+    { sourceRevision: 42 },
+    { stories: [{ ...story, sourceId: randomUUID() }] },
+    { stories: [{ ...story, sourceId: 42 }] },
+    { stories: [{ ...story, source: 'Another source' }] },
+    { stories: [{ ...story, topic: 'Another topic' }] },
+    { sources: undefined },
+    { day: '2026-02-30' }
+  ]) await assert.rejects(store.writeEdition({ ...edition, ...changed }), { code: 'INVALID' });
+  for (const changed of [
+    { contentHash: 42 }, { inputContentHash: 'bad' }, { retired: 'true' },
+    { stopConfirmed: 1 }, { stopUnconfirmed: null },
+    { stopConfirmed: true, stopUnconfirmed: true }, { inputRevision: [] },
+    { name: 'another-run' }, { runId: '' }
+  ]) await assert.rejects(store.writeAttempt({ ...retired, ...changed }), { code: 'INVALID' });
+  assert.deepEqual((await store.read()).attempt, retired);
+  assert.deepEqual((await store.read()).edition, edition);
+});
+
+test('rejects unsafe permissions and bounded JSON reads without replacing existing data', async () => {
+  const { vault, store } = await fixture();
+  const id = randomUUID(), file = path.join(vault, store.artifactPath('result', id));
+  await store.writeArtifact('result', id, { stories: [] });
+  assert.equal((await lstat(file)).mode & 0o777, 0o600);
+  await chmod(file, 0o644);
+  await assert.rejects(store.readArtifact('result', id), { code: 'INVALID' });
+  await assert.rejects(store.writeArtifact('result', id, {}), { code: 'INVALID' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { stories: [] });
+  await chmod(file, 0o600);
+  await writeFile(file, ' '.repeat(524289));
+  await assert.rejects(store.readArtifact('result', id), { code: 'INVALID' });
+  const preferences = path.join(vault, store.root, 'preferences.local.json');
+  await writeFile(preferences, ' '.repeat(65537), { mode: 0o600 });
+  await assert.rejects(store.read(), { code: 'INVALID' });
+});
+
+test('anchors reads and replacements while real intermediate parents are replaced', async () => {
+  for (const parent of ['vault', '.holi']) {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'news-parent-race-'));
+    const vault = path.join(base, 'vault'), outside = path.join(base, 'outside');
+    await mkdir(vault); await mkdir(outside);
+    const store = createStore(vault), id = randomUUID();
+    await store.writeArtifact('result', id, { origin: 'vault' });
+    const file = path.basename(store.artifactPath('result', id));
+    const outsideRoot = parent === 'vault' ? path.join(outside, '.holi', 'news') : path.join(outside, 'news');
+    await mkdir(outsideRoot, { recursive: true, mode: 0o755 });
+    await writeFile(path.join(outsideRoot, file), JSON.stringify({ origin: 'outside' }), { mode: 0o600 });
+    const original = parent === 'vault' ? vault : path.join(vault, '.holi');
+    const moved = path.join(base, 'detached');
+    await createStorage(vault)(async directory => {
+      await directory.replace(file, Buffer.from(JSON.stringify({ origin: 'updated' })), 1024, async () => {
+        await rename(original, moved);
+        await symlink(outside, original);
+        assert.deepEqual(JSON.parse(await directory.read(file, 1024)), { origin: 'vault' });
+      });
+      assert.deepEqual(JSON.parse(await directory.read(file, 1024)), { origin: 'updated' });
+    });
+    assert.deepEqual(JSON.parse(await readFile(path.join(outsideRoot, file), 'utf8')), { origin: 'outside' });
+    assert.deepEqual(await readdir(outsideRoot), [file]);
+    assert.equal((await lstat(outsideRoot)).mode & 0o777, 0o755);
+    const detachedRoot = parent === 'vault' ? path.join(moved, '.holi', 'news') : path.join(moved, 'news');
+    assert.deepEqual(JSON.parse(await readFile(path.join(detachedRoot, file), 'utf8')), { origin: 'updated' });
+    await assert.rejects(store.readArtifact('result', id));
+  }
+});
+
+
+test('persists real News preparation and confirmed-stop metadata without schema errors', async () => {
+  const { store } = await fixture();
+  const source = { id: randomUUID(), url: 'https://news.example/feed', kind: 'feed', label: 'News', topic: '' };
+  await store.writePreferences((await store.read()).preferences.revision, { ...prefs(), sources: [source] });
+  let run;
+  const agent = {
+    available: true,
+    async list() { return run ? [{ ...run }] : []; },
+    async start({ name }) { run = { id: 'owned-run', name, state: 'running' }; return { ...run }; },
+    async stop(id) {
+      assert.equal(id, run.id);
+      run = { ...run, state: 'stopped' };
+      return { ...run };
+    }
+  };
+  const sources = { async collect() { return { articles: [{ id: 'article', title: 'Headline', url: 'https://news.example/article', sourceId: source.id, source: source.label, topic: source.topic, publishedAt: null, excerpt: 'Collected text' }], warnings: [] }; } };
+  const news = createNews({ store, sources, agent });
+  try {
+    const prepared = await news.prepare();
+    assert.equal(prepared.edition.mode, 'source');
+    assert.equal(prepared.edition.stories.length, 1);
+    assert.equal(prepared.preferenceError, null);
+    const stopped = await news.stop();
+    assert.equal(stopped.run, null);
+    const persisted = await store.read();
+    assert.equal(persisted.preferenceError, null);
+    assert.equal(persisted.attempt.retired, true);
+    assert.equal(persisted.attempt.stopConfirmed, true);
+    assert.equal(persisted.attempt.stopUnconfirmed, false);
+    assert.deepEqual(persisted.edition.sources, [source]);
+    assert.equal(persisted.edition.stories[0].sourceId, source.id);
+  } finally { await news.close(); }
 });
