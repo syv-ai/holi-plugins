@@ -63,3 +63,118 @@ test('enforces response and candidate limits while retaining partial source fail
   assert.equal(large.articles.length, 0);
   assert.equal(large.warnings.length, 1);
 });
+
+test('a configured page contributes exactly its own story, never navigation URLs', async () => {
+  const result = await readerFor(() => response('<title>A real page</title><nav><a href="/about">About</a></nav><main>Page content <a href="https://other.example/">Reference</a></main>', 'text/html')).collect([{ ...source, kind: 'page' }]);
+  assert.equal(result.articles.length, 1);
+  assert.equal(result.articles[0].url, source.url);
+  assert.equal(result.articles[0].title, 'A real page');
+  assert.match(result.articles[0].excerpt, /Page content/);
+});
+
+test('CDATA content and Atom alternate HTML links survive feed parsing', async () => {
+  const result = await readerFor(() => response('<feed><entry><title><![CDATA[Real title]]></title><link rel="self" href="/api/item"/><link rel="alternate" type="application/json" href="/item.json"/><link rel="alternate" type="text/html" href="/story"/><content><![CDATA[<p>Real <b>content</b></p>]]></content></entry></feed>', 'application/atom+xml')).collect([source]);
+  assert.equal(result.articles[0].title, 'Real title');
+  assert.equal(result.articles[0].url, 'https://news.example/story');
+  assert.equal(result.articles[0].excerpt, 'Real content');
+});
+
+test('rejects DTDs, entity declarations, unsupported charsets and compressed responses', async () => {
+  for (const [body, headers] of [
+    ['<!DOCTYPE rss [<!ENTITY x "Unsafe">]><rss/>', {}],
+    ['<!ENTITY x "Unsafe"><rss/>', {}],
+    ['<?xml version="1.0" encoding="ISO-8859-1"?><rss/>', {}],
+    ['<rss/>', { 'content-type': 'application/rss+xml; charset=iso-8859-1' }],
+    ['<rss/>', { 'content-encoding': 'gzip' }]
+  ]) {
+    const result = await readerFor(() => { const stream = response(body); Object.assign(stream.headers, headers); return stream; }).collect([source]);
+    assert.deepEqual(result.articles, []);
+    assert.equal(result.warnings.length, 1);
+  }
+});
+
+test('normalizes IPv6 DNS names and conservatively rejects mapped public IPv4', async () => {
+  let hostname;
+  const result = await readerFor(() => response('<rss><item><title>IPv6</title><link>/story</link></item></rss>'), {
+    lookup: async host => { hostname = host; return [{ address: '2606:4700:4700::1111', family: 6 }]; }
+  }).collect([{ ...source, url: 'https://[2606:4700:4700::1111]/' }]);
+  assert.equal(hostname, '2606:4700:4700::1111');
+  assert.equal(result.articles.length, 1);
+  const mapped = await readerFor(() => assert.fail('must not fetch')).collect([{ ...source, url: 'https://[::ffff:93.184.216.34]/' }]);
+  assert.equal(mapped.articles.length, 0);
+});
+
+test('destroys redirect responses and revalidates every resolved address before pinning', async () => {
+  const resolved = [];
+  const redirect = Object.assign(new Readable({ read() {} }), { statusCode: 302, headers: { location: 'https://other.example/feed' } });
+  const result = await readerFor((url, addresses) => {
+    assert.equal(url.hostname, 'news.example');
+    assert.deepEqual(addresses, [{ address: '93.184.216.34', family: 4 }]);
+    return redirect;
+  }, { lookup: async host => { resolved.push(host); return host === 'news.example' ? publicDns() : [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }]; } }).collect([source]);
+  assert.deepEqual(resolved, ['news.example', 'other.example']);
+  assert.equal(redirect.destroyed, true);
+  assert.equal(result.articles.length, 0);
+});
+
+test('cancellation during DNS cannot initiate a late request', async () => {
+  const controller = new AbortController();
+  let release;
+  const pendingDns = new Promise(resolve => { release = resolve; });
+  const collecting = readerFor(() => assert.fail('request after cancellation'), { lookup: () => pendingDns }).collect([source], { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  const result = await collecting;
+  release(await publicDns());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(result.articles, []);
+});
+
+test('cancellation destroys late owned responses and stalled response bodies', async () => {
+  for (const late of [false, true]) {
+    const controller = new AbortController();
+    const stream = Object.assign(new Readable({ read() {} }), { statusCode: 200, headers: { 'content-type': 'application/rss+xml' } });
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let ownedSignal;
+    const collecting = readerFor((_url, _addresses, context) => { ownedSignal = context.signal; return late ? pending : stream; }).collect([source], { signal: controller.signal });
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    const result = await collecting;
+    if (late) release(stream);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ownedSignal.aborted, true);
+    assert.equal(stream.destroyed, true);
+    assert.deepEqual(result.articles, []);
+  }
+});
+
+test('caps configured sources, concurrent requests, and feed candidates', async () => {
+  let active = 0, peak = 0, requested = 0;
+  const reader = readerFor(async () => {
+    requested++;
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return response('<rss>' + Array.from({ length: 130 }, (_, i) => `<item><title>Story ${i}</title><link>/story-${i}</link></item>`).join('') + '</rss>');
+  });
+  const result = await reader.collect(Array.from({ length: 30 }, () => source));
+  assert.ok(requested <= 20);
+  assert.ok(peak <= 3);
+  assert.equal(result.articles.length, 120);
+});
+
+test('reads at most twenty configured sources even when feeds have no candidates', async () => {
+  let requested = 0;
+  const result = await readerFor(() => { requested++; return response('<rss/>'); }).collect(Array.from({ length: 25 }, () => source));
+  assert.equal(requested, 20);
+  assert.deepEqual(result.articles, []);
+});
+
+test('stops collecting when the shared response byte budget is exhausted', async () => {
+  let requested = 0;
+  const page = '<title>Page</title>' + ' '.repeat(1024 * 1024 - 19);
+  const result = await readerFor(() => { requested++; return response(page, 'text/html'); }).collect(Array.from({ length: 20 }, (_, i) => ({ ...source, url: `https://news.example/page-${i}`, kind: 'page' })));
+  assert.ok(requested <= 10);
+  assert.ok(result.articles.length <= 8);
+});
