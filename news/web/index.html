@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>News</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="topbar">
+        <a class="wordmark" href="#edition" aria-label="News edition">news<span>.</span></a>
+        <div class="toolbar">
+          <span id="connection" role="status" aria-live="polite">Connecting…</span>
+          <button id="refresh" type="button">Refresh edition</button>
+          <button id="stop" type="button" hidden>Stop</button>
+          <button id="settings" type="button">Sources &amp; settings</button>
+        </div>
+      </header>
+      <section id="notices" aria-live="polite"></section>
+      <section id="edition" aria-label="Daily news edition" aria-live="polite"></section>
+      <dialog id="settings-dialog" aria-labelledby="settings-title">
+        <form id="preferences-form">
+          <header class="dialog-head"><div><p class="kicker">YOUR EDITION</p><h2 id="settings-title">Sources &amp; settings</h2></div><button id="close-settings" type="button" class="quiet" aria-label="Close settings">Close</button></header>
+          <p id="preference-error" class="error" hidden></p>
+          <div id="sources" class="sources"></div>
+          <button id="add-source" type="button" class="secondary">Add a source</button>
+          <label class="field">Stories per edition <span class="field-hint">1–12</span><input id="edition-size" type="number" min="1" max="12" required /></label>
+          <fieldset><legend>Topic preferences</legend><p class="field-hint">Hide excludes a topic. Less limits it to one story per edition.</p><div id="topics" class="topics"></div></fieldset>
+          <p id="draft-error" class="error" role="alert" hidden></p>
+          <div class="dialog-actions"><button id="reload-preferences" type="button" class="quiet" hidden>Reload saved preferences</button><button id="cancel-settings" type="button" class="quiet">Cancel</button><button type="submit" class="primary">Save changes</button></div>
+        </form>
+      </dialog>
+      <div id="loading" class="loading" role="status" hidden><span class="skeleton"></span><span class="skeleton short"></span><span class="skeleton"></span><p>Preparing your edition…</p></div>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
