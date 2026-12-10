@@ -20,7 +20,30 @@ export function createSourceReader({
   request = requestPinned,
   now = () => Date.now(),
 } = {}) {
-  return { collect: (sources, options = {}) => collect(sources, options) };
+  return { collect: (sources, options = {}) => collect(sources, options), read };
+
+  async function read(value, { image = false, signal } = {}) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    const timer = setTimeout(cancel, SOURCE_MS);
+    try {
+      const deadline = now() + SOURCE_MS;
+      return await fetchText(
+        publicSourceUrl(value),
+        controller.signal,
+        deadline,
+        deadline,
+        { bytes: 0 },
+        image ? "image" : "article",
+      );
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      controller.abort();
+    }
+  }
 
   async function collect(sources, { signal } = {}) {
     const articles = [];
@@ -101,7 +124,14 @@ export function createSourceReader({
     }
   }
 
-  async function fetchText(initial, signal, sourceDeadline, totalDeadline, state) {
+  async function fetchText(
+    initial,
+    signal,
+    sourceDeadline,
+    totalDeadline,
+    state,
+    kind = "source",
+  ) {
     let url = initial;
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
       const remaining = Math.min(sourceDeadline, totalDeadline) - now();
@@ -122,7 +152,12 @@ export function createSourceReader({
       if (signal.aborted) throw new Error("Collection cancelled");
       const pending = Promise.resolve().then(() => {
         if (signal.aborted) throw new Error("Collection cancelled");
-        return request(url, addresses, { signal, timeout: remaining });
+        return request(url, addresses, {
+          signal,
+          timeout: remaining,
+          accept:
+            kind === "image" ? "image/jpeg,image/png,image/webp,image/gif" : ACCEPT,
+        });
       });
       pending.then(
         (value) => {
@@ -146,9 +181,13 @@ export function createSourceReader({
       }
       const type = header(response.headers, "content-type");
       if (
-        !/^(text\/html|application\/(?:rss\+xml|atom\+xml|xml)|text\/(?:xml|plain))(?:\s*;|$)/i.test(
-          type,
-        )
+        !(
+          kind === "image"
+            ? /^image\/(?:jpeg|png|webp|gif)(?:\s*;|$)/i
+            : kind === "article"
+              ? /^text\/html(?:\s*;|$)/i
+              : /^(text\/html|application\/(?:rss\+xml|atom\+xml|xml)|text\/(?:xml|plain))(?:\s*;|$)/i
+        ).test(type)
       ) {
         response.destroy?.();
         throw new Error("Unsupported source content type");
@@ -164,14 +203,20 @@ export function createSourceReader({
         response.destroy?.();
         throw new Error("Unsupported source encoding");
       }
-      const text = await readBody(response, MAX_RESPONSE, signal, state);
+      const text = await readBody(
+        response,
+        kind === "image" ? 2 * MAX_RESPONSE : MAX_RESPONSE,
+        signal,
+        state,
+        kind === "image",
+      );
       return { text, type, url };
     }
     throw new Error("Too many redirects");
   }
 }
 
-async function requestPinned(url, addresses, { signal }) {
+async function requestPinned(url, addresses, { signal, accept = ACCEPT }) {
   const address = addresses[0];
   return new Promise((resolve, reject) => {
     const request = httpsRequest(
@@ -179,7 +224,11 @@ async function requestPinned(url, addresses, { signal }) {
       {
         servername: url.hostname,
         signal,
-        headers: { accept: ACCEPT, "user-agent": "Holi News/1.0" },
+        headers: {
+          accept,
+          "user-agent": "Holi News/1.0",
+          "accept-encoding": "identity",
+        },
         lookup: (_host, options, callback) =>
           options.all
             ? callback(
@@ -247,7 +296,7 @@ function isPublic(host) {
   }
 }
 
-async function readBody(response, limit, signal, state) {
+async function readBody(response, limit, signal, state, binary = false) {
   const chunks = [];
   let size = 0;
   const iterator = response[Symbol.asyncIterator]?.();
@@ -271,7 +320,7 @@ async function readBody(response, limit, signal, state) {
     response.destroy?.();
     throw error;
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return binary ? Buffer.concat(chunks) : Buffer.concat(chunks).toString("utf8");
 }
 
 function withCancellation(promise, signal, cancel) {

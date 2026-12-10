@@ -10,11 +10,11 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@mozilla/readability": "0.6.0",
     "htmlparser2": "10.0.0",
+    "image-size": "2.3.0",
     "ipaddr.js": "2.2.0",
+    "jsdom": "26.1.0",
     "koffi": "3.5.0"
-  },
-  "devDependencies": {
-    "jsdom": "26.1.0"
   }
 }

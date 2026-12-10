@@ -50,6 +50,22 @@ News refreshes on request and may prepare once per local day while its server is
 running. It is not always-on: Holi controls the sidebar server's lifetime, and there is
 no independent daemon or hosted scheduler when that process is stopped.
 
+## Pictures and reading
+
+Cards show publisher pictures when the public article provides a usable image. Click a
+headline or picture to open a uniform reader with source attribution, article text and a
+header picture. **Back to edition** returns to the finite edition; **Open original** is
+available both on the card and in the reader. Extraction failures offer Retry, and
+restricted or non-readable articles retain the saved excerpt and original-source link.
+News does not bypass paywalls or execute publisher JavaScript.
+
+Pictures and article text are fetched by the plugin backend, not by an embedded
+publisher page. No browser cookies or Holi credentials are sent. Publishers and image
+hosts still see requests from this machine’s IP address. Fetching is bounded and uses
+public HTTPS only; missing or unsupported pictures retain the abstract placeholder.
+Articles and pictures are cached in memory for fifteen minutes, not archived in the
+vault. See [the reader decision](docs/adr/0002-extract-articles-behind-the-backend.md).
+
 ## Optional agent
 
 Delegation requires Holi approval and uses Holi's configured agent, which may use a

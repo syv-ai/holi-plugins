@@ -6,6 +6,7 @@ import { createStore } from "./store.mjs";
 import { createAgent } from "./agent.mjs";
 import { createNews } from "./news.mjs";
 import { createSourceReader } from "./sources.mjs";
+import { createReader } from "./reader.mjs";
 
 const web = new URL("../web/", import.meta.url);
 const files = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
@@ -19,13 +20,14 @@ const dayFor = (date) =>
 
 export function createNewsServer({
   news,
+  reader = createReader(),
   now = () => new Date(),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   allowDevelopmentFrame = false,
 }) {
   const csp =
-    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors file:" +
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors file:" +
     (allowDevelopmentFrame ? " http://localhost:5173" : "");
   const active = new Set();
   let closing = false;
@@ -74,6 +76,18 @@ export function createNewsServer({
         if (req.headers["sec-fetch-site"] === "cross-site" || req.method === "OPTIONS")
           return refuse(403);
         const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+        const media = /^\/media\/([^/]+)$/.exec(pathname);
+        if (media) {
+          if (req.method !== "GET") return refuse(405);
+          try {
+            const story = await findStory(decodeURIComponent(media[1]));
+            const image = await reader.image(story);
+            if (!image) return refuse(404, "Image unavailable");
+            return send(200, image.body, image.type);
+          } catch {
+            return refuse(404, "Image unavailable");
+          }
+        }
         if (pathname.startsWith("/api/")) {
           if (
             req.method !== "POST" ||
@@ -98,6 +112,8 @@ export function createNewsServer({
               value = await news.savePreferences(body);
             else if (operation === "feedback") value = await news.feedback(body);
             else if (operation === "prepare") value = await news.prepare();
+            else if (operation === "article")
+              value = await reader.read(await findStory(body.articleId));
             else value = await news.stop();
             return send(200, { ok: true, value });
           } catch (error) {
@@ -130,6 +146,14 @@ export function createNewsServer({
       );
     },
   );
+  async function findStory(id) {
+    const snapshot = await news.snapshot();
+    const story = snapshot.edition?.stories.find(
+      (item) => item.id === id && !snapshot.feedback?.dismissedArticleIds?.includes(id),
+    );
+    if (!story) throw fail("Unknown article");
+    return story;
+  }
   async function daily() {
     if (closing) return;
     const today = dayFor(now());
@@ -167,6 +191,7 @@ export function createNewsServer({
     if (!closePromise) {
       closing = true;
       clearTimer(timer);
+      reader.close();
       closePromise = Promise.resolve()
         .then(() => news.close())
         .catch(() => {})
@@ -190,7 +215,15 @@ function validate(operation, value) {
   let required;
   let optional = [];
   if (["status", "prepare", "stop"].includes(operation)) required = [];
-  else if (operation === "preferences") {
+  else if (operation === "article") {
+    required = ["articleId"];
+    if (
+      typeof value.articleId !== "string" ||
+      !value.articleId ||
+      value.articleId.length > 256
+    )
+      throw fail("Invalid article");
+  } else if (operation === "preferences") {
     required = ["revision", "preferences"];
     if (
       typeof value.revision !== "string" ||

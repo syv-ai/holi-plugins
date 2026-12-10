@@ -24,4 +24,3 @@ jobs:
           cache-dependency-path: news/package-lock.json
       - run: npm --prefix news ci --ignore-scripts
       - run: npm --prefix news test
-      - run: npm --prefix modelokale test

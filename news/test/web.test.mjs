@@ -61,6 +61,15 @@ function harness(t, initial = snapshot()) {
   let failure = null;
   let finishPrepare = null;
   let deferPrepare = false;
+  let articleResult = {
+    available: true,
+    byline: "An author",
+    blocks: [
+      { type: "heading", text: "Article details" },
+      { type: "paragraph", text: "Publisher text in a uniform reader." },
+    ],
+  };
+  let articleWait = null;
   const fetch = async (url, options) => {
     calls.push({ url, options, body: JSON.parse(options.body) });
     const op = url.slice("/api/".length);
@@ -75,6 +84,10 @@ function harness(t, initial = snapshot()) {
       const result = failure;
       failure = null;
       return { status: 409, json: async () => result };
+    }
+    if (op === "article") {
+      if (articleWait) await articleWait;
+      return { status: 200, json: async () => ({ ok: true, value: articleResult }) };
     }
     if (op === "stop") {
       current = structuredClone(current);
@@ -118,6 +131,16 @@ function harness(t, initial = snapshot()) {
     },
     deferPrepare() {
       deferPrepare = true;
+    },
+    article(value) {
+      articleResult = value;
+    },
+    deferArticle() {
+      let release;
+      articleWait = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
     },
   };
 }
@@ -373,5 +396,92 @@ test("settings allow blank topics and reject unsupported source URLs and field l
     h.calls.find((call) => call.url === "/api/preferences").body.preferences.sources[0]
       .topic,
     "",
+  );
+});
+
+test("story thumbnails are same-origin and failed pictures retain the placeholder", async (t) => {
+  const h = harness(t);
+  await settle();
+  const picture = h.dom.window.document.querySelector(".lead img");
+  assert.equal(picture.getAttribute("src"), "/media/story-1");
+  picture.dispatchEvent(new h.dom.window.Event("error"));
+  assert.equal(h.dom.window.document.querySelector(".lead img"), null);
+  assert.ok(h.dom.window.document.querySelector(".lead .art-mark"));
+});
+
+test("headline opens a uniform reader, preserves inert content and returns to the edition", async (t) => {
+  const h = harness(t);
+  await settle();
+  h.article({
+    available: true,
+    byline: "An author",
+    blocks: [
+      { type: "heading", text: "Article details" },
+      { type: "paragraph", text: '<img src=x onerror="alert(1)">' },
+    ],
+  });
+  const document = h.dom.window.document;
+  document.querySelector(".lead h2 a").click();
+  await settle();
+  const reader = document.querySelector("#reader");
+  assert.equal(reader.hidden, false);
+  assert.equal(document.querySelector("#edition").hidden, true);
+  assert.equal(reader.querySelector("h1").textContent, "Story 1");
+  assert.equal(reader.querySelector("h2").textContent, "Article details");
+  assert.equal(
+    reader.querySelector(".reader-content p").textContent,
+    '<img src=x onerror="alert(1)">',
+  );
+  assert.equal(reader.querySelector(".reader-content img"), null);
+  assert.equal(
+    reader.querySelector(".original-link").href,
+    "https://example.test/article",
+  );
+  assert.equal(reader.querySelector(".original-link").rel, "noopener noreferrer");
+  assert.deepEqual(h.calls.find((call) => call.url === "/api/article").body, {
+    articleId: "story-1",
+  });
+  reader.querySelector("button").click();
+  assert.equal(reader.hidden, true);
+  assert.equal(document.querySelector("#edition").hidden, false);
+  assert.equal(document.querySelectorAll(".story").length, 4);
+});
+
+test("reader offers original and retry on failure, and late content cannot reopen it", async (t) => {
+  const h = harness(t);
+  await settle();
+  const document = h.dom.window.document;
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "Offline" });
+  document.querySelector(".lead h2 a").click();
+  await settle();
+  const reader = document.querySelector("#reader");
+  assert.match(reader.textContent, /Could not load/);
+  assert.ok(reader.querySelector("a[href]"));
+  const release = h.deferArticle();
+  [...reader.querySelectorAll("button")]
+    .find((button) => button.textContent === "Retry")
+    .click();
+  await settle();
+  assert.equal(reader.querySelector("article").getAttribute("aria-busy"), "true");
+  reader.querySelector("button").click();
+  release();
+  await settle();
+  assert.equal(reader.hidden, true);
+  assert.equal(reader.children.length, 0);
+});
+
+test("restricted articles keep the original link and show only the saved excerpt", async (t) => {
+  const h = harness(t);
+  await settle();
+  h.article({ available: false, restricted: true, blocks: [] });
+  const document = h.dom.window.document;
+  document.querySelector(".lead .art").click();
+  await settle();
+  const reader = document.querySelector("#reader");
+  assert.match(reader.textContent, /requires publisher access/);
+  assert.match(reader.textContent, /A short excerpt/);
+  assert.equal(
+    reader.querySelector(".original-link").href,
+    "https://example.test/article",
   );
 });

@@ -304,3 +304,114 @@ test("does not automatically relaunch a pending owned run after startup", async 
   await tick();
   assert.equal(fixture.effects.prepared, 0);
 });
+
+test("reader and media accept only current non-dismissed edition IDs", async (t) => {
+  const reads = [];
+  const reader = {
+    read: async (story) => {
+      reads.push(story.id);
+      return {
+        title: story.title,
+        blocks: [{ type: "paragraph", text: "Readable article" }],
+        available: true,
+      };
+    },
+    image: async (story) => {
+      reads.push(story.id);
+      return { type: "image/png", body: Buffer.from([137, 80, 78, 71]) };
+    },
+    close() {},
+  };
+  const fixture = await serve(t, { reader });
+  fixture.update({
+    edition: {
+      stories: [
+        { id: "known", title: "A real story", url: "https://example.test/article" },
+        { id: "dismissed", title: "Dismissed" },
+      ],
+    },
+    feedback: { dismissedArticleIds: ["dismissed"] },
+  });
+  const result = await call(fixture.port, {
+    path: "/api/article",
+    body: JSON.stringify({ articleId: "known" }),
+  });
+  assert.equal(result.json().value.title, "A real story");
+  for (const body of [
+    { articleId: "unknown" },
+    { articleId: "dismissed" },
+    { articleId: "known", url: "https://example.test/arbitrary" },
+    { url: "https://example.test/arbitrary" },
+  ]) {
+    assert.equal(
+      (
+        await call(fixture.port, { path: "/api/article", body: JSON.stringify(body) })
+      ).json().ok,
+      false,
+    );
+  }
+  assert.equal(
+    (
+      await call(fixture.port, {
+        path: "/api/article",
+        defaults: false,
+        body: JSON.stringify({ articleId: "known" }),
+      })
+    ).status,
+    403,
+  );
+  const picture = await call(fixture.port, {
+    path: "/media/known",
+    method: "GET",
+    body: "",
+  });
+  assert.equal(picture.status, 200);
+  assert.equal(picture.headers["content-type"], "image/png");
+  assert.equal(picture.headers["x-content-type-options"], "nosniff");
+  assert.match(picture.headers["content-security-policy"], /img-src 'self'/);
+  for (const id of ["unknown", "dismissed"])
+    assert.equal(
+      (await call(fixture.port, { path: "/media/" + id, method: "GET", body: "" }))
+        .status,
+      404,
+    );
+  assert.equal(
+    (
+      await call(fixture.port, {
+        path: "/media/known",
+        method: "GET",
+        body: "",
+        headers: { "sec-fetch-site": "cross-site" },
+      })
+    ).status,
+    403,
+  );
+  assert.deepEqual(reads, ["known", "known"]);
+});
+
+test("reader failures remain bounded and do not reveal publisher or local diagnostics", async (t) => {
+  const reader = {
+    read: async () => {
+      throw Error("token=secret /Users/private/path");
+    },
+    image: async () => {
+      throw Error("token=secret");
+    },
+    close() {},
+  };
+  const fixture = await serve(t, { reader });
+  fixture.update({ edition: { stories: [{ id: "known", title: "A story" }] } });
+  const article = await call(fixture.port, {
+    path: "/api/article",
+    body: JSON.stringify({ articleId: "known" }),
+  });
+  assert.equal(article.json().ok, false);
+  assert.doesNotMatch(article.text, /secret|Users/);
+  const picture = await call(fixture.port, {
+    path: "/media/known",
+    method: "GET",
+    body: "",
+  });
+  assert.equal(picture.status, 404);
+  assert.doesNotMatch(picture.text, /secret/);
+});
