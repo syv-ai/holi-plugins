@@ -521,3 +521,21 @@ test("reader picture failures end loading without collapsing its image region", 
   assert.equal(hero.hidden, false);
   assert.match(hero.textContent, /No image available/);
 });
+
+test("changing a source type opens validation without mutating the settings draft", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  doc.querySelector("#settings").click();
+  const kind = doc.querySelector("#sources select");
+  const previous = kind.value;
+  kind.value = "page";
+  kind.dispatchEvent(new h.dom.window.Event("change"));
+  await settle();
+  assert.equal(doc.querySelector("#source-dialog").open, true);
+  assert.equal(doc.querySelector("#source-kind").value, "page");
+  assert.equal(kind.value, previous);
+  doc.querySelector("#source-close").click();
+  await settle();
+  assert.equal(doc.querySelector("#sources select").value, previous);
+});

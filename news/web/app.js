@@ -585,7 +585,19 @@ export function mount(root = document, options = {}) {
         kind.append(option(value, value));
       kind.value = source.kind;
       kind.addEventListener("change", () => {
-        source.kind = kind.value;
+        const candidate = { ...source, kind: kind.value };
+        if (candidate.kind !== "listing") delete candidate.selectors;
+        else
+          candidate.selectors ||= {
+            items: "//article",
+            title: ".//h2",
+            link: ".//a/@href",
+          };
+        kind.value = source.kind;
+        sourceEditor.open(candidate, (updated) => {
+          state.draft.sources[index] = updated;
+          renderSettings();
+        });
       });
       kindLabel.append(kind);
       row.append(kindLabel);
