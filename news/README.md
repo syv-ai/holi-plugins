@@ -62,9 +62,11 @@ News does not bypass paywalls or execute publisher JavaScript.
 Pictures and article text are fetched by the plugin backend, not by an embedded
 publisher page. No browser cookies or Holi credentials are sent. Publishers and image
 hosts still see requests from this machine’s IP address. Fetching is bounded and uses
-public HTTPS only; missing or unsupported pictures retain the abstract placeholder.
-Articles and pictures are cached in memory for fifteen minutes, not archived in the
-vault. See [the reader decision](docs/adr/0002-extract-articles-behind-the-backend.md).
+public HTTPS only. Pictures show a loading shimmer until decoded; missing or unsupported
+pictures use a quiet empty state. Image areas keep their dimensions to avoid layout
+jumps, and unchanged status polls preserve loaded pictures. Articles and pictures are
+cached in memory for fifteen minutes, not archived in the vault. See
+[the reader decision](docs/adr/0002-extract-articles-behind-the-backend.md).
 
 ## Optional agent
 

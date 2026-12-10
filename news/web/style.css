@@ -156,59 +156,12 @@ button:disabled {
   background: var(--accent-soft);
   border-bottom: 1px solid var(--line);
 }
-.art:before,
-.art:after {
-  content: "";
-  position: absolute;
-  bottom: -50px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 50%;
-  width: 260px;
-  height: 180px;
-}
-.art:before {
-  left: 10%;
-  transform: rotate(-18deg);
-}
-.art:after {
-  right: -10%;
-  bottom: -85px;
-  width: 220px;
-  height: 200px;
-}
-.art-mark {
-  position: absolute;
-  left: 48%;
-  top: 20px;
-  width: 54px;
-  height: 54px;
-  border: 1px solid var(--accent);
-  border-radius: 50%;
-  opacity: 0.6;
-}
-.lead .art {
-  position: absolute;
-  inset: 0 auto auto 0;
-  height: 100%;
-  opacity: 0.44;
-  border: 0;
-}
 .lead {
   position: relative;
   overflow: hidden;
 }
 .lead > *:not(.art) {
   z-index: 1;
-}
-.lead .art:before,
-.lead .art:after {
-  width: 440px;
-  height: 330px;
-}
-.lead .art-mark {
-  width: 145px;
-  height: 145px;
-  top: 24px;
 }
 .lead .story-meta {
   color: var(--ink);
@@ -594,16 +547,49 @@ legend {
   display: block;
 }
 .article-image {
+  opacity: 0;
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.art.has-image::before,
-.art.has-image::after,
-.art.has-image .art-mark {
-  display: none;
+.has-image .article-image {
+  opacity: 1;
+}
+.image-shimmer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--accent-soft);
+}
+.image-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--surface), transparent);
+  transform: translateX(-100%);
+  animation: image-shimmer 1.4s ease-in-out infinite;
+}
+.image-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+@keyframes image-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-shimmer::after {
+    animation: none;
+  }
 }
 .lead {
   justify-content: flex-start;

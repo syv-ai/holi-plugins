@@ -399,14 +399,18 @@ test("settings allow blank topics and reject unsupported source URLs and field l
   );
 });
 
-test("story thumbnails are same-origin and failed pictures retain the placeholder", async (t) => {
+test("story thumbnails are same-origin and failures show an empty image state", async (t) => {
   const h = harness(t);
   await settle();
   const picture = h.dom.window.document.querySelector(".lead img");
   assert.equal(picture.getAttribute("src"), "/media/story-1");
   picture.dispatchEvent(new h.dom.window.Event("error"));
   assert.equal(h.dom.window.document.querySelector(".lead img"), null);
-  assert.ok(h.dom.window.document.querySelector(".lead .art-mark"));
+  assert.match(
+    h.dom.window.document.querySelector(".lead .art").textContent,
+    /No image available/,
+  );
+  assert.equal(h.dom.window.document.querySelector(".lead .art-mark"), null);
 });
 
 test("headline opens a uniform reader, preserves inert content and returns to the edition", async (t) => {
@@ -484,4 +488,36 @@ test("restricted articles keep the original link and show only the saved excerpt
     reader.querySelector(".original-link").href,
     "https://example.test/article",
   );
+});
+
+test("pictures expose loading until ready and unchanged status polls do not restart it", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const art = doc.querySelector(".lead .art");
+  assert.equal(art.getAttribute("aria-busy"), "true");
+  const picture = art.querySelector("img");
+  assert.equal(picture.hidden, false);
+  picture.dispatchEvent(new h.dom.window.Event("load"));
+  await settle();
+  assert.equal(art.getAttribute("aria-busy"), "false");
+  assert.equal(picture.hidden, false);
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(doc.querySelector(".lead .art").getAttribute("aria-busy"), "false");
+  assert.equal(doc.querySelector(".lead img").hidden, false);
+});
+
+test("reader picture failures end loading without collapsing its image region", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  doc.querySelector(".lead h2 a").click();
+  await settle();
+  const hero = doc.querySelector(".reader-image");
+  assert.equal(hero.getAttribute("aria-busy"), "true");
+  hero.querySelector("img").dispatchEvent(new h.dom.window.Event("error"));
+  assert.equal(hero.getAttribute("aria-busy"), "false");
+  assert.equal(hero.hidden, false);
+  assert.match(hero.textContent, /No image available/);
 });

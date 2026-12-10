@@ -21,6 +21,7 @@ export function mount(root = document, options = {}) {
   const reader = $("#reader", root);
   let readerGeneration = 0;
   let readerFocus = null;
+  let editionSignature = null;
 
   function text(tag, value, className) {
     const node = root.createElement(tag);
@@ -88,17 +89,39 @@ export function mount(root = document, options = {}) {
   }
 
   function thumbnail(story, art) {
+    const shimmer = text("span", "", "image-shimmer");
+    shimmer.setAttribute("aria-hidden", "true");
+    art.setAttribute("aria-busy", "true");
+    art.append(shimmer);
+    let failed = false;
     const image = root.createElement("img");
+    const fail = () => {
+      if (failed) return;
+      failed = true;
+      image.remove();
+      shimmer.remove();
+      art.classList.remove("has-image");
+      art.setAttribute("aria-busy", "false");
+      art.append(text("span", "No image available", "image-empty"));
+    };
     image.alt = "";
     image.className = "article-image";
     image.loading = "lazy";
     image.decoding = "async";
     image.referrerPolicy = "no-referrer";
-    image.addEventListener("load", () => art.classList.add("has-image"));
-    image.addEventListener("error", () => {
-      image.remove();
-      art.classList.remove("has-image");
+    image.addEventListener("load", async () => {
+      try {
+        if (typeof image.decode === "function") await image.decode();
+      } catch {
+        fail();
+        return;
+      }
+      if (failed) return;
+      shimmer.remove();
+      art.classList.add("has-image");
+      art.setAttribute("aria-busy", "false");
     });
+    image.addEventListener("error", fail);
     image.src = "/media/" + encodeURIComponent(story.id);
     art.append(image);
   }
@@ -129,9 +152,7 @@ export function mount(root = document, options = {}) {
     const hero = root.createElement("div");
     hero.className = "reader-image";
     thumbnail(story, hero);
-    hero.querySelector("img").addEventListener("error", () => {
-      hero.hidden = true;
-    });
+
     const content = root.createElement("article");
     content.className = "reader-content";
     content.setAttribute("aria-busy", "true");
@@ -200,9 +221,7 @@ export function mount(root = document, options = {}) {
     art.className = "art";
     art.setAttribute("aria-label", "Read " + story.title);
     if (safeArticleUrl(story.url)) thumbnail(story, art);
-    const mark = root.createElement("span");
-    mark.className = "art-mark";
-    art.append(mark);
+
     card.append(art);
     const meta = root.createElement("div");
     meta.className = "story-meta";
@@ -272,6 +291,9 @@ export function mount(root = document, options = {}) {
     $("#settings", root).disabled = state.busy;
     $("#loading", root).hidden =
       Boolean(snapshot?.edition) || !(state.busy || state.preparing);
+    const signature = JSON.stringify([snapshot, state.busy, state.preparing]);
+    if (signature === editionSignature) return;
+    editionSignature = signature;
     edition.replaceChildren();
     if (!snapshot) {
       edition.append(status("Connecting to your local News service.", "loading"));

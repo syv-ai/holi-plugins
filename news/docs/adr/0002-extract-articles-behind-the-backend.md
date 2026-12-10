@@ -34,11 +34,13 @@ raster type, useful dimensions and at most 12 million pixels are returned. SVG a
 remote browser resources remain disallowed; CSP permits same-origin pictures only.
 
 Pictures come from article social metadata, with the extracted article’s first image as
-a fallback. A missing or rejected picture leaves the abstract placeholder. The reader
-uses the same cached extraction as the thumbnail, with at most three active retrievals
-and 24 queued retrievals. Fifteen-minute process-local caches hold at most 24 extracted
-articles and 16 pictures. Closing the server aborts owned retrievals. No article archive
-or additional vault files are created.
+a fallback. Pictures show a shimmer while loading and a quiet empty state if
+unavailable, retaining the image area’s dimensions. Unchanged status polls preserve
+loaded pictures rather than restarting their loading state. The reader uses the same
+cached extraction as the thumbnail, with at most three active retrievals and 24 queued
+retrievals. Fifteen-minute process-local caches hold at most 24 extracted articles and
+16 pictures. Closing the server aborts owned retrievals. No article archive or
+additional vault files are created.
 
 ## Consequences
 
