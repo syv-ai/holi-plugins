@@ -11,6 +11,9 @@ holi-plugins/
 ├─ notes/
 │  ├─ holi-plugin.json   { "id": "notes", "name": "Notes", "version": "0.1.0", "apps": ["Notes.app"] }
 │  └─ Notes.app/
+├─ news/
+│  ├─ holi-plugin.json
+│  └─ ...
 └─ <next-plugin>/
    ├─ holi-plugin.json
    └─ ...
