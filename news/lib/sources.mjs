@@ -231,7 +231,7 @@ function textOf(node) {
     .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function article(url, title, source, excerpt, publishedAt) {
-  return { id: createHash('sha256').update(url.href).digest('hex').slice(0, 24), title: title.slice(0, 300), url: url.href, source: String(source.label ?? ''), topic: String(source.topic ?? ''), publishedAt, excerpt };
+  return { id: createHash('sha256').update(url.href).digest('hex').slice(0, 24), title: title.slice(0, 300), url: url.href, sourceId: source.id, source: String(source.label ?? ''), topic: String(source.topic ?? ''), publishedAt, excerpt };
 }
 function dedupe(articles) { const seen = new Set(); return articles.filter(item => { if (seen.has(item.url)) return false; seen.add(item.url); return true; }); }
 function safeLabel(label) { return String(label ?? 'Source').replace(/[\r\n]/g, ' ').slice(0, 80); }

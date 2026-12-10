@@ -6,10 +6,12 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createStore } from '../lib/store.mjs';
 import { createNews } from '../lib/news.mjs';
+import { createSourceReader } from '../lib/sources.mjs';
+import { Readable } from 'node:stream';
 
 const sourceA = { id: '67636c3d-52d1-4eb6-995a-aa573061da62', url: 'https://a.example/feed', kind: 'feed', label: 'A', topic: 'science' };
 const sourceB = { id: 'ee66a925-8851-4a14-8d75-f82ca9cde557', url: 'https://b.example/', kind: 'page', label: 'B', topic: 'world' };
-const article = (id, source = sourceA, publishedAt = '2026-12-10T09:00:00.000Z') => ({ id, title: `Title ${id}`, url: `https://${source.label.toLowerCase()}.example/${id}`, source: source.label, topic: source.topic, publishedAt, excerpt: `Reported facts about ${id}. More source detail follows.` });
+const article = (id, source = sourceA, publishedAt = '2026-12-10T09:00:00.000Z') => ({ id, title: `Title ${id}`, url: `https://${source.label.toLowerCase()}.example/${id}`, sourceId: source.id, source: source.label, topic: source.topic, publishedAt, excerpt: `Reported facts about ${id}. More source detail follows.` });
 
 async function fixture(t, { available = true, articles = [article('a'), article('b', sourceB)] } = {}) {
   const vault = await mkdtemp(path.join(tmpdir(), 'news-outcomes-'));
@@ -36,8 +38,13 @@ async function fixture(t, { available = true, articles = [article('a'), article(
       stops++;
       const run = runs.find(item => item.record.id === id);
       if (!run) throw Error('Unknown run');
-      if (rejectStop) { run.record.state = 'failed'; run.record.error = 'Could not stop session'; throw Error('Could not stop session'); }
-      if (['running', 'starting'].includes(run.record.state) || run.record.error) {
+      if (rejectStop) {
+        run.record.state = 'failed';
+        run.record.error = 'Could not stop session';
+        if (rejectStop === 'receipt') return structuredClone(run.record);
+        throw Error('Could not stop session');
+      }
+      if (['running', 'starting', 'failed'].includes(run.record.state) || run.record.error) {
         run.record.state = 'stopped';
         delete run.record.error;
       }
@@ -55,7 +62,7 @@ async function fixture(t, { available = true, articles = [article('a'), article(
   return {
     news, store, runs, reopen, vault, get starts() { return starts; }, get stops() { return stops; },
     loseReceipt() { lostReceipt = true; }, rejectList(value = true) { rejectList = value; }, rejectStop(value = true) { rejectStop = value; },
-    setCollect(fn) { collect = fn; }, tomorrow() { clock = new Date(2026, 11, 11, 12); },
+    setAvailable(value) { agent.available = value; }, setCollect(fn) { collect = fn; }, tomorrow() { clock = new Date(2026, 11, 11, 12); },
     async result(change = value => value) {
       const { attempt } = await store.read();
       const input = await store.readArtifact('input', attempt.id);
@@ -160,26 +167,26 @@ test('lost start receipt recovers by unique name after reopen without duplicate 
   const recovered = await reopened.snapshot();
   assert.equal(recovered.run.state, 'running');
   assert.equal(recovered.run.canStop, true);
-  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  assert.equal((await reopened.prepare()).edition.mode, 'source');
   await reopened.stop();
   assert.equal(f.stops, 1);
   assert.equal(f.starts, 1);
 });
 
-test('missing owned records and revoked listing block replacement and retain readable fallback', async t => {
+test('missing owned records and revoked listing block agent replacement but allow source refresh', async t => {
   const f = await fixture(t);
   await f.news.prepare();
   const saved = f.runs.pop();
   await f.news.close();
   const reopened = f.reopen();
   assert.equal((await reopened.snapshot()).run.state, 'unknown');
-  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  assert.equal((await reopened.prepare()).edition.mode, 'source');
   f.runs.push(saved);
   f.rejectList();
   const state = await reopened.snapshot();
   assert.equal(state.edition.mode, 'source');
   assert.equal(state.run.canStop, true);
-  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  assert.equal((await reopened.prepare()).edition.mode, 'source');
   f.rejectList(false);
   assert.equal((await reopened.snapshot()).run.state, 'running');
   assert.equal(f.starts, 1);
@@ -194,7 +201,7 @@ test('failed stop persists uncertainty through close and later terminal observat
   const reopened = f.reopen();
   assert.equal((await reopened.snapshot()).run.canStop, true);
   f.runs[0].record.state = 'completed';
-  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  assert.equal((await reopened.prepare()).edition.mode, 'source');
   f.rejectStop(false);
   assert.equal((await reopened.stop()).run, null);
   assert.equal(f.starts, 1);
@@ -333,7 +340,8 @@ test('a failed list record needs positive stop confirmation because Holi also us
   const state = await f.news.snapshot();
   assert.equal(state.run.state, 'failed');
   assert.equal(state.run.canStop, true);
-  await assert.rejects(f.news.prepare(), { code: 'BUSY' });
+  assert.equal((await f.news.prepare()).edition.mode, 'source');
+  assert.equal(f.starts, 1);
   assert.equal((await f.news.stop()).run, null);
   assert.equal(f.stops, 1);
 });
@@ -359,4 +367,119 @@ test('unknown mutation fields and invalid schemas are rejected without changing 
   const unchanged = await f.news.snapshot();
   assert.deepEqual(unchanged.preferences, state.preferences);
   assert.deepEqual(unchanged.feedback, state.feedback);
+});
+
+
+test('revoked route after reopen preserves ownership while fresh collection and preferences stay usable', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  await f.news.close();
+  f.rejectList();
+  f.setAvailable(false);
+  f.runs.pop();
+  f.tomorrow();
+  f.setCollect(async () => ({ articles: [article('fresh')], warnings: [] }));
+  const reopened = f.reopen();
+  const unknown = await reopened.snapshot();
+  assert.equal(unknown.run.state, 'unknown');
+  assert.equal(unknown.run.canStop, true);
+  assert.ok(unknown.run.error);
+  await edit(reopened, preferences => { preferences.editionSize = 1; });
+  const refreshed = await reopened.prepare();
+  assert.equal(refreshed.edition.day, '2026-12-11');
+  assert.equal(refreshed.edition.mode, 'source');
+  assert.deepEqual(refreshed.edition.stories.map(story => story.id), ['fresh']);
+  assert.equal(refreshed.run.state, 'unknown');
+  assert.equal(f.starts, 1);
+  await assert.rejects(reopened.stop(), { code: 'UNAVAILABLE' });
+  assert.equal((await reopened.snapshot()).run.canStop, true);
+  await reopened.close();
+  const retained = await f.reopen().prepare();
+  assert.equal(retained.run.state, 'unknown');
+  assert.equal(f.starts, 1);
+});
+
+test('lost launch identity with unavailable listing never guesses a run to stop or launches a replacement', async t => {
+  const f = await fixture(t);
+  f.loseReceipt();
+  await f.news.prepare();
+  await f.news.close();
+  f.rejectList();
+  const reopened = f.reopen();
+  const state = await reopened.prepare();
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(state.run.canStop, false);
+  await assert.rejects(reopened.stop(), { code: 'UNAVAILABLE' });
+  assert.equal(f.stops, 0);
+  assert.equal(f.starts, 1);
+  f.rejectList(false);
+  assert.equal((await reopened.snapshot()).run.canStop, true);
+  assert.equal((await reopened.stop()).run, null);
+});
+
+test('distinct feeds with the same label and topic survive collection, persistence and reselection', async t => {
+  const f = await fixture(t);
+  await edit(f.news, preferences => {
+    preferences.sources = [sourceA, { ...sourceB, label: sourceA.label, topic: sourceA.topic, kind: 'feed' }];
+  });
+  const reader = createSourceReader({
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async url => Object.assign(Readable.from([`<rss><item><title>${url.hostname}</title><link>https://${url.hostname}/story</link><description>Real source facts from ${url.hostname}.</description></item></rss>`]), { statusCode: 200, headers: { 'content-type': 'application/rss+xml' } })
+  });
+  f.setCollect((...args) => reader.collect(...args));
+  const state = await f.news.prepare();
+  assert.deepEqual(new Set(state.edition.stories.map(story => story.url)), new Set(['https://a.example/story', 'https://b.example/story']));
+  await f.result((result, input) => ({ ...result, stories: input.articles.map(item => ({ articleId: item.id, excerpt: item.excerpt })) }));
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.equal((await reopened.snapshot()).edition.mode, 'agent');
+  assert.equal((await reopened.snapshot()).edition.stories.length, 2);
+  const changed = await edit(reopened, preferences => { preferences.sources[0].url = 'https://replacement.example/feed'; });
+  assert.deepEqual(changed.edition.stories.map(story => story.url), ['https://b.example/story']);
+});
+
+test('changed URL or source UUID cannot inherit material from an earlier agent input', async t => {
+  for (const change of [
+    preferences => { preferences.sources[0].url = 'https://replacement.example/feed'; },
+    preferences => { preferences.sources[0].id = randomUUID(); }
+  ]) {
+    const f = await fixture(t);
+    await f.news.prepare();
+    await edit(f.news, change);
+    await f.result((result, input) => ({ ...result, stories: input.articles.map(item => ({ articleId: item.id, excerpt: item.excerpt })) }));
+    const state = await f.news.snapshot();
+    assert.equal(state.edition.mode, 'agent');
+    assert.deepEqual(state.edition.stories.map(story => story.id), ['b']);
+  }
+});
+
+test('unambiguous legacy candidates remain usable but ambiguous labels cannot establish ownership', async t => {
+  const legacy = article('legacy');
+  delete legacy.sourceId;
+  const f = await fixture(t, { available: false, articles: [legacy] });
+  assert.deepEqual((await f.news.prepare()).edition.stories.map(story => story.id), ['legacy']);
+  await edit(f.news, preferences => { preferences.sources[1].label = sourceA.label; preferences.sources[1].topic = sourceA.topic; });
+  f.tomorrow();
+  const state = await f.news.prepare();
+  assert.equal(state.edition.day, '2026-12-10');
+  assert.ok(state.warnings.length);
+});
+
+
+test('a failed stop receipt retains ownership and a usable Stop action across source refresh', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  f.rejectStop('receipt');
+  await assert.rejects(f.news.stop(), { code: 'UNAVAILABLE' });
+  const state = await f.news.prepare();
+  assert.equal(state.run.canStop, true);
+  assert.equal(state.run.state, 'failed');
+  assert.ok(state.run.error);
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(f.starts, 1);
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.equal((await reopened.snapshot()).run.canStop, true);
+  f.rejectStop(false);
+  assert.equal((await reopened.stop()).run, null);
 });

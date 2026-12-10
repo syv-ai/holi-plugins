@@ -178,3 +178,18 @@ test('stops collecting when the shared response byte budget is exhausted', async
   assert.ok(requested <= 10);
   assert.ok(result.articles.length <= 8);
 });
+
+
+test('same-label feeds retain their configured UUIDs independently of article URLs', async () => {
+  const sources = [
+    { ...source, id: '67636c3d-52d1-4eb6-995a-aa573061da62' },
+    { ...source, id: 'ee66a925-8851-4a14-8d75-f82ca9cde557', url: 'https://other.example/feed' }
+  ];
+  const reader = readerFor(url => response(`<rss><item><title>${url.hostname}</title><link>https://articles.example/${url.hostname}</link></item></rss>`));
+  const result = await reader.collect(sources);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(new Map(result.articles.map(article => [article.sourceId, article.url])), new Map([
+    [sources[0].id, 'https://articles.example/news.example'],
+    [sources[1].id, 'https://articles.example/other.example']
+  ]));
+});

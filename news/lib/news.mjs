@@ -13,10 +13,10 @@ const publicStory = ({ id, title, url, source, topic, publishedAt, excerpt }) =>
 
 function enabledArticles(articles, originalSources, preferences) {
   return articles.flatMap(article => {
-    const owners = originalSources.filter(source => article.sourceId ? source.id === article.sourceId : source.label === article.source && source.topic === article.topic || source.url === article.url);
+    const owners = originalSources.filter(source => article.sourceId ? source.id === article.sourceId : (source.label === article.source && source.topic === article.topic) || source.url === article.url);
     const linked = owners.filter(source => source.url === article.url);
     const origins = linked.length === 1 ? linked : owners.length === 1 ? owners : [];
-    const owner = preferences.sources.find(source => origins.some(prior => prior.url === source.url));
+    const owner = preferences.sources.find(source => origins.some(prior => prior.id === source.id && prior.url === source.url));
     return owner ? [{ ...article, sourceId: owner.id, source: owner.label, topic: owner.topic }] : [];
   });
 }
@@ -129,7 +129,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       }
     } catch {
       activeRun = attempt.runId ? { id: attempt.runId, state: 'unknown' } : null;
-      runError = 'Owned agent status is unknown; replacement is blocked until it can be reconciled.';
+      runError = 'Owned agent status is unknown. Source-only refresh remains available. Restore agent approval and retry status or Stop; if the route was revoked, resolve the owned run in Holi. New agent launches remain blocked until stopping or completion is confirmed.';
       warn('Agent status is unavailable; keeping the readable edition');
     } finally { schedule((await store.read()).attempt); }
   }
@@ -162,7 +162,6 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         ensureOpen();
         await reconcile();
         const data = await store.read();
-        if (pending(data.attempt)) throw fail('BUSY', 'An owned agent attempt still needs reconciliation or stopping');
         if (data.preferenceError) throw fail('INVALID', data.preferenceError);
         return data;
       });
@@ -179,7 +178,6 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         warnings = [...new Set([...(collection.warnings ?? [])])];
         const data = await store.read();
         if (data.preferenceError) throw fail('INVALID', data.preferenceError);
-        if (pending(data.attempt)) throw fail('BUSY', 'An owned agent attempt is still active');
         const day = dayFor(now());
         const articles = enabledArticles(collection.articles ?? [], initial.preferences.value.sources, data.preferences.value);
         const fallback = selectEdition(articles, data.preferences.value, data.feedback.dismissedArticleIds);
@@ -188,12 +186,12 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         const contentHash = hash({ day, preferences: input.preferences, feedback: input.feedback, articles: input.articles });
         if (data.attempt?.retired && data.attempt.day === day && data.attempt.contentHash === contentHash) return view();
         await store.writeEdition({ day, mode: 'source', generatedAt: now().toISOString(), sources: data.preferences.value.sources, stories: fallback }, { expectedRevision: data.preferences.revision });
-        if (!agent.available || !input.articles.length || closed) return view();
-        const attempt = { id, day, inputHash: hash(input), contentHash, inputRevision: data.preferences.revision, name: `news-${day}-${id}`, launchState: 'starting', runId: null };
+        if (pending(data.attempt) || !agent.available || !input.articles.length || closed) return view();
+        const attempt = { id, day, inputHash: hash(input), contentHash, inputRevision: data.preferences.revision, name: `news-${day}-${id}`, launchState: 'starting', runId: null, retired: false, stopUnconfirmed: false, stopConfirmed: false };
         await store.writeArtifact('input', id, input);
         await store.writeAttempt(attempt);
         if (closed || signal.aborted || generation !== preparationGeneration) {
-          await store.writeAttempt(null);
+          await retire(attempt);
           throw fail('UNAVAILABLE', 'Preparation was stopped before launch');
         }
         try {
@@ -252,12 +250,12 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         const { attempt } = await store.read();
         if (!pending(attempt)) return view();
         const id = activeRun?.id ?? attempt.runId;
-        if (!id) throw fail('UNAVAILABLE', 'Owned run identity is not yet known');
+        if (!id) throw fail('UNAVAILABLE', runError || 'Owned run identity is not yet known. Restore agent approval and retry status, or resolve the owned run in Holi. Source-only refresh remains available.');
         await store.writeAttempt({ ...attempt, stopUnconfirmed: true });
         try {
           const receipt = await agent.stop(id);
-          if (!receipt || receipt.id !== id || !['stopped', 'completed', 'failed'].includes(receipt.state)) throw Error('Stopping was not confirmed');
-          await retire(attempt);
+          if (!receipt || receipt.id !== id || !['stopped', 'completed'].includes(receipt.state)) throw Error('Stopping was not confirmed');
+          await retire({ ...attempt, stopUnconfirmed: false, stopConfirmed: true });
         } catch {
           runError = 'Stopping failed or was not confirmed. The owned attempt is retained; retry Stop.';
           schedule(attempt);
