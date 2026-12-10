@@ -3,7 +3,7 @@ const API = '/api/'
 
 export function mount(root = document, options = {}) {
   const request = options.fetch || globalThis.fetch.bind(globalThis)
-  const state = { snapshot: null, connected: false, busy: false, draft: null, conflict: false, timer: null, stopped: false }
+  const state = { snapshot: null, connected: false, busy: false, preparing: false, stopping: false, draftRevision: null, draft: null, conflict: false, timer: null, stopped: false }
   const edition = $('#edition', root)
   const dialog = $('#settings-dialog', root)
   const notices = $('#notices', root)
@@ -81,7 +81,7 @@ export function mount(root = document, options = {}) {
     const dismiss = button('Not interested', () => feedback(story, 'not-interested'))
     dismiss.disabled = state.busy
     actions.append(dismiss)
-    const hasTopic = state.snapshot.preferences.value.sources.some(source => source.topic === story.topic)
+    const hasTopic = Boolean(story.topic) && state.snapshot.preferences.value.sources.some(source => source.topic === story.topic)
     const less = button('Too much of this', () => feedback(story, 'less-topic'))
     less.disabled = !hasTopic || state.busy
     less.title = hasTopic ? 'Limit this topic to one story per edition.' : 'No source is assigned to this topic.'
@@ -107,11 +107,11 @@ export function mount(root = document, options = {}) {
     const snapshot = state.snapshot
     $('#connection', root).textContent = state.connected ? 'Connected' : 'Disconnected'
     $('#connection', root).classList.toggle('connection-lost', !state.connected)
-    $('#refresh', root).disabled = state.busy
-    $('#stop', root).hidden = snapshot?.run?.state !== 'running'
-    $('#stop', root).disabled = state.busy || !snapshot?.run?.canStop
+    $('#refresh', root).disabled = state.busy || state.preparing || state.stopping || Boolean(snapshot?.run?.canStop)
+    $('#stop', root).hidden = !snapshot?.run?.canStop
+    $('#stop', root).disabled = state.stopping || !snapshot?.run?.canStop
     $('#settings', root).disabled = state.busy
-    $('#loading', root).hidden = Boolean(snapshot?.edition) || !state.busy
+    $('#loading', root).hidden = Boolean(snapshot?.edition) || !(state.busy || state.preparing)
     edition.replaceChildren()
     if (!snapshot) {
       edition.append(status('Connecting to your local News service.', 'loading'))
@@ -120,8 +120,9 @@ export function mount(root = document, options = {}) {
     const warnings = [...(snapshot.warnings || [])]
     if (snapshot.preferenceError) warnings.unshift('Preferences could not be read. The existing edition remains available. Fix the preferences file, then reload saved preferences in Settings.')
     for (const warning of warnings) edition.append(text('p', warning, 'warning'))
+    if (snapshot.run?.error) edition.append(text('p', `${snapshot.run.error} Retry Stop to cancel the owned run. If it still fails, reconnect to the service and try Stop again.`, 'warning'))
     if (!snapshot.agentAvailable) edition.append(text('p', 'Your agent is unavailable. Approve or reopen News in Settings to enable curation.', 'warning'))
-    if (snapshot.run?.state === 'running' || state.busy) edition.append(text('p', snapshot.run?.state === 'running' ? 'Your edition is being refreshed.' : 'Updating your edition…', 'warning'))
+    if (snapshot.run?.state === 'running' || state.busy || state.preparing) edition.append(text('p', snapshot.run?.state === 'running' ? 'Your edition is being refreshed.' : 'Updating your edition…', 'warning'))
     if (!snapshot.edition) {
       edition.append(status('Your edition is ready when you are.', 'No stories yet. Add an RSS feed, blog, or website to begin.', true))
       return
@@ -194,10 +195,23 @@ export function mount(root = document, options = {}) {
     await mutate('feedback', { revision: state.snapshot.preferences.revision, action: 'reset-dismissed' })
   }
 
-  async function refresh() { await mutate('prepare', {}) }
+  async function refresh() {
+    if (state.preparing || state.stopping || state.busy || state.snapshot?.run?.canStop) return
+    state.preparing = true
+    notice('')
+    render()
+    try { await call('prepare', {}); notice('Your edition is up to date.') }
+    catch (error) { handleError(error) }
+    finally { state.preparing = false; render() }
+  }
+
   async function stop() {
-    const okay = await mutate('stop', {})
-    if (!okay) notice('Could not stop the run. Try again when the service is available.', true)
+    if (state.stopping) return
+    state.stopping = true
+    render()
+    try { await call('stop', {}); notice('Run stopped.') }
+    catch (error) { handleError(error); notice('Could not stop the run. Retry Stop when the service is available.', true) }
+    finally { state.stopping = false; render() }
   }
 
   function handleError(error) {
@@ -205,7 +219,7 @@ export function mount(root = document, options = {}) {
     if (error.code === 'CONFLICT') {
       state.conflict = true
       $('#reload-preferences', root).hidden = false
-      $('#draft-error', root).textContent = 'Preferences changed elsewhere. Your draft is preserved; reload saved preferences or review and save again.'
+      $('#draft-error', root).textContent = 'Preferences changed elsewhere. Your draft is preserved; reload saved preferences before saving again.'
       $('#draft-error', root).hidden = false
     } else notice(error.message || 'The operation failed. Try again.', true)
     render()
@@ -213,6 +227,7 @@ export function mount(root = document, options = {}) {
 
   function openSettings() {
     state.draft = structuredClone(state.snapshot.preferences.value)
+    state.draftRevision = state.snapshot.preferences.revision
     state.conflict = false
     $('#reload-preferences', root).hidden = false
     $('#draft-error', root).hidden = true
@@ -237,7 +252,8 @@ export function mount(root = document, options = {}) {
         field.textContent = label
         const input = root.createElement('input')
         input.type = type
-        input.required = true
+        input.required = key !== 'topic'
+        input.maxLength = { label: 100, url: 2048, topic: 60 }[key]
         input.value = source[key] || ''
         input.addEventListener('input', () => { source[key] = input.value })
         field.append(input)
@@ -278,7 +294,14 @@ export function mount(root = document, options = {}) {
     const size = Number($('#edition-size', root).value)
     if (!Number.isInteger(size) || size < 1 || size > 12) return 'Choose an edition size from 1 to 12.'
     if (draft.sources.length > 20) return 'You can add at most 20 sources.'
-    if (draft.sources.some(source => !source.label.trim() || !source.topic.trim() || !safeArticleUrl(source.url))) return 'Each source needs a label, topic, and valid HTTP or HTTPS URL.'
+    if (draft.sources.some(source => !source.label.trim() || source.label.length > 100)) return 'Each source needs a label of at most 100 characters.'
+    if (draft.sources.some(source => source.topic !== '' && !/^(?!__proto__$|constructor$|prototype$)[\p{L}\p{N}][\p{L}\p{N} _.-]{0,59}$/u.test(source.topic))) return 'Topics are optional: use up to 60 letters, numbers, spaces, underscores, dots or hyphens, starting with a letter or number; reserved names are not allowed.'
+    for (const source of draft.sources) {
+      try {
+        const url = new URL(source.url)
+        if (source.url.length > 2048 || url.href.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.port || !url.hostname || url.hostname.endsWith('.')) throw new Error()
+      } catch { return 'Each source needs a public HTTPS URL of at most 2048 characters, without credentials or a non-default port.' }
+    }
     if (new Set(draft.sources.map(source => source.id)).size !== draft.sources.length) return 'Each source must have a unique ID.'
     draft.editionSize = size
     return null
@@ -293,7 +316,7 @@ export function mount(root = document, options = {}) {
     state.busy = true
     render()
     try {
-      await call('preferences', { revision: state.snapshot.preferences.revision, preferences: state.draft })
+      await call('preferences', { revision: state.draftRevision, preferences: state.draft })
       state.draft = null
       if (typeof dialog.close === 'function') dialog.close()
       else dialog.removeAttribute('open')
@@ -308,7 +331,7 @@ export function mount(root = document, options = {}) {
   }
 
   async function poll() {
-    if (document.visibilityState === 'visible' && !state.stopped) {
+    if (root.visibilityState === 'visible' && !state.stopped) {
       try { await call('status', {}); render() }
       catch { state.connected = false; render() }
     }
@@ -332,15 +355,16 @@ export function mount(root = document, options = {}) {
   $('#preferences-form', root).addEventListener('submit', savePreferences)
   $('#edition-size', root).addEventListener('input', event => { if (state.draft) state.draft.editionSize = Number(event.target.value) })
   $('#reload-preferences', root).addEventListener('click', async () => {
-    try { await call('status', {}); state.draft = structuredClone(state.snapshot.preferences.value); state.conflict = false; $('#draft-error', root).hidden = true; renderSettings() }
+    try { await call('status', {}); state.draft = structuredClone(state.snapshot.preferences.value); state.draftRevision = state.snapshot.preferences.revision; state.conflict = false; $('#draft-error', root).hidden = true; renderSettings() }
     catch (error) { handleError(error) }
   })
   root.addEventListener('visibilitychange', poll)
   root.defaultView?.addEventListener('online', reconnect)
   root.defaultView?.addEventListener('focus', reconnect)
-  state.timer = setInterval(poll, 12000)
+  const timers = root.defaultView || globalThis
+  state.timer = timers.setInterval(poll, 12000)
   load()
-  return { refresh, stop, openSettings, destroy() { state.stopped = true; clearInterval(state.timer) } }
+  return { refresh, stop, openSettings, destroy() { state.stopped = true; timers.clearInterval(state.timer); root.removeEventListener('visibilitychange', poll); root.defaultView?.removeEventListener('online', reconnect); root.defaultView?.removeEventListener('focus', reconnect) } }
 }
 
 if (typeof document !== 'undefined' && document.querySelector('#edition')) mount(document)
