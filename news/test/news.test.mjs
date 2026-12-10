@@ -93,6 +93,17 @@ test('unapproved collection publishes a finite source edition without launching'
   assert.equal(f.starts, 0);
 });
 
+test('ordinary file writes can publish agent output without weakening private permissions', async t => {
+  const f = await fixture(t)
+  await f.news.prepare()
+  const { attempt } = await f.store.read()
+  const input = await f.store.readArtifact('input', attempt.id)
+  const result = { version: 1, attemptId: attempt.id, day: attempt.day, inputHash: attempt.inputHash, stories: [{ articleId: input.articles[0].id, excerpt: input.articles[0].excerpt.slice(0, 20) }] }
+  await writeFile(path.join(f.vault, f.store.artifactPath('result', attempt.id)), JSON.stringify(result))
+  f.runs[0].record.state = 'completed'
+  assert.equal((await f.news.snapshot()).edition.mode, 'agent')
+})
+
 test('fallback precedes curation, exact artifact prompt produces grounded completion, unchanged preparation does not relaunch', async t => {
   const f = await fixture(t);
   const initial = await f.news.prepare();
