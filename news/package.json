@@ -2,8 +2,18 @@
   "name": "holi-plugin-news",
   "private": true,
   "description": "News, a Holi community plugin",
-  "engines": {"node": ">=20.19"},
-  "scripts": {"test": "node --test"},
-  "dependencies": {"htmlparser2": "10.0.0", "ipaddr.js": "2.2.0"},
-  "devDependencies": {"jsdom": "26.1.0"}
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "htmlparser2": "10.0.0",
+    "ipaddr.js": "2.2.0",
+    "koffi": "3.5.0"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
 }
