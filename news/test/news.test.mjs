@@ -1,0 +1,362 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { createStore } from '../lib/store.mjs';
+import { createNews } from '../lib/news.mjs';
+
+const sourceA = { id: '67636c3d-52d1-4eb6-995a-aa573061da62', url: 'https://a.example/feed', kind: 'feed', label: 'A', topic: 'science' };
+const sourceB = { id: 'ee66a925-8851-4a14-8d75-f82ca9cde557', url: 'https://b.example/', kind: 'page', label: 'B', topic: 'world' };
+const article = (id, source = sourceA, publishedAt = '2026-12-10T09:00:00.000Z') => ({ id, title: `Title ${id}`, url: `https://${source.label.toLowerCase()}.example/${id}`, source: source.label, topic: source.topic, publishedAt, excerpt: `Reported facts about ${id}. More source detail follows.` });
+
+async function fixture(t, { available = true, articles = [article('a'), article('b', sourceB)] } = {}) {
+  const vault = await mkdtemp(path.join(tmpdir(), 'news-outcomes-'));
+  const store = createStore(vault);
+  await store.writePreferences((await store.read()).preferences.revision, { sources: [sourceA, sourceB], editionSize: 6, topics: {} });
+  const runs = [];
+  let starts = 0, stops = 0, lostReceipt = false, rejectList = false, rejectStop = false;
+  let clock = new Date(2026, 11, 10, 12);
+  let collect = async () => ({ articles, warnings: [] });
+  const agent = {
+    available,
+    async start({ prompt, name }) {
+      starts++;
+      const record = { id: randomUUID(), provider: 'pi', name, state: 'running' };
+      runs.push({ record, prompt });
+      if (lostReceipt) throw Error('Transport lost after launch');
+      return structuredClone(record);
+    },
+    async list() {
+      if (rejectList) throw Error('Grant revoked');
+      return runs.map(run => structuredClone(run.record));
+    },
+    async stop(id) {
+      stops++;
+      const run = runs.find(item => item.record.id === id);
+      if (!run) throw Error('Unknown run');
+      if (rejectStop) { run.record.state = 'failed'; run.record.error = 'Could not stop session'; throw Error('Could not stop session'); }
+      if (['running', 'starting'].includes(run.record.state) || run.record.error) {
+        run.record.state = 'stopped';
+        delete run.record.error;
+      }
+      return structuredClone(run.record);
+    }
+  };
+  const instances = [];
+  const reopen = () => {
+    const news = createNews({ store, sources: { collect: (...args) => collect(...args) }, agent, now: () => clock });
+    instances.push(news);
+    return news;
+  };
+  const news = reopen();
+  t.after(async () => { await Promise.all(instances.map(instance => instance.close())); await rm(vault, { recursive: true, force: true }); });
+  return {
+    news, store, runs, reopen, vault, get starts() { return starts; }, get stops() { return stops; },
+    loseReceipt() { lostReceipt = true; }, rejectList(value = true) { rejectList = value; }, rejectStop(value = true) { rejectStop = value; },
+    setCollect(fn) { collect = fn; }, tomorrow() { clock = new Date(2026, 11, 11, 12); },
+    async result(change = value => value) {
+      const { attempt } = await store.read();
+      const input = await store.readArtifact('input', attempt.id);
+      const result = change({ version: 1, attemptId: attempt.id, day: attempt.day, inputHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'), stories: [{ articleId: input.articles[0].id, excerpt: input.articles[0].excerpt.slice(0, 20) }] }, input);
+      await store.writeArtifact('result', attempt.id, result);
+      runs.find(run => run.record.name === attempt.name).record.state = 'completed';
+      return { input, attempt, result };
+    }
+  };
+}
+
+async function edit(news, mutate) {
+  const state = await news.snapshot();
+  const preferences = structuredClone(state.preferences.value);
+  mutate(preferences);
+  return news.savePreferences({ revision: state.preferences.revision, preferences });
+}
+
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('unapproved collection publishes a finite source edition without launching', async t => {
+  const f = await fixture(t, { available: false });
+  const state = await f.news.prepare();
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(state.edition.day, '2026-12-10');
+  assert.deepEqual(state.edition.stories.map(story => story.id), ['a', 'b']);
+  assert.equal(state.agentAvailable, false);
+  assert.equal(f.starts, 0);
+});
+
+test('fallback precedes curation, exact artifact prompt produces grounded completion, unchanged preparation does not relaunch', async t => {
+  const f = await fixture(t);
+  const initial = await f.news.prepare();
+  assert.equal(initial.edition.mode, 'source');
+  assert.equal(initial.run.canStop, true);
+  const { input, attempt, result } = await f.result();
+  const prompt = f.runs[0].prompt;
+  for (const required of [f.store.artifactPath('input', attempt.id), f.store.artifactPath('result', attempt.id), attempt.id, attempt.inputHash, attempt.day, 'articleId', 'excerpt']) assert.ok(prompt.includes(required));
+  assert.ok(prompt.length <= 100000);
+  assert.equal(prompt.includes(input.articles[0].excerpt), false);
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.mode, 'agent');
+  assert.equal(state.run, null);
+  assert.equal(state.edition.stories[0].url, input.articles[0].url);
+  assert.equal(state.edition.stories[0].excerpt, result.stories[0].excerpt);
+  await f.news.prepare();
+  assert.equal(f.starts, 1);
+  assert.equal((await f.news.snapshot()).edition.mode, 'agent');
+});
+
+test('invalid completed artifacts retain fallback, warn, and retire rather than becoming stuck', async t => {
+  const cases = [
+    value => ({ ...value, extra: true }),
+    value => { delete value.inputHash; return value; },
+    value => ({ ...value, version: 2 }),
+    value => ({ ...value, day: '2026-12-09' }),
+    value => ({ ...value, attemptId: randomUUID() }),
+    value => ({ ...value, inputHash: '0'.repeat(64) }),
+    value => ({ ...value, stories: [] }),
+    value => ({ ...value, stories: [...value.stories, ...value.stories] }),
+    value => ({ ...value, stories: [{ articleId: 'invented', excerpt: 'Reported' }] }),
+    value => ({ ...value, stories: [{ ...value.stories[0], url: 'https://invented.example' }] }),
+    value => ({ ...value, stories: [{ articleId: value.stories[0].articleId }] }),
+    value => ({ ...value, stories: [{ articleId: value.stories[0].articleId, excerpt: 'Not in source' }] }),
+    value => ({ ...value, stories: [{ articleId: value.stories[0].articleId, excerpt: 'x'.repeat(601) }] }),
+    value => ({ ...value, stories: [{ articleId: value.stories[0].articleId, excerpt: '' }] }),
+    value => ({ ...value, stories: Array.from({ length: 7 }, (_, i) => ({ articleId: `article-${i}`, excerpt: 'Reported' })) })
+  ];
+  for (const [index, change] of cases.entries()) await t.test(`invalid result ${index + 1}`, async t => {
+    const f = await fixture(t);
+    await f.news.prepare();
+    await f.result(change);
+    const state = await f.news.snapshot();
+    assert.equal(state.edition.mode, 'source');
+    assert.equal(state.run, null);
+    assert.ok(state.warnings.length > 0);
+    await f.news.prepare();
+    assert.equal(f.starts, 1);
+  });
+});
+
+test('candidate input tampering invalidates even a self-consistent forged result', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  const { input, attempt } = await f.result();
+  input.articles[0].url = 'https://forged.example/';
+  await writeFile(path.join(f.vault, f.store.artifactPath('input', attempt.id)), JSON.stringify(input));
+  await f.store.writeArtifact('result', attempt.id, { version: 1, attemptId: attempt.id, day: attempt.day, inputHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'), stories: [{ articleId: input.articles[0].id, excerpt: input.articles[0].excerpt.slice(0, 20) }] });
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(state.run, null);
+  assert.ok(state.warnings.length);
+});
+
+test('lost start receipt recovers by unique name after reopen without duplicate launch', async t => {
+  const f = await fixture(t);
+  f.loseReceipt();
+  const state = await f.news.prepare();
+  assert.equal(state.edition.mode, 'source');
+  await f.news.close();
+  const reopened = f.reopen();
+  const recovered = await reopened.snapshot();
+  assert.equal(recovered.run.state, 'running');
+  assert.equal(recovered.run.canStop, true);
+  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  await reopened.stop();
+  assert.equal(f.stops, 1);
+  assert.equal(f.starts, 1);
+});
+
+test('missing owned records and revoked listing block replacement and retain readable fallback', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  const saved = f.runs.pop();
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.equal((await reopened.snapshot()).run.state, 'unknown');
+  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  f.runs.push(saved);
+  f.rejectList();
+  const state = await reopened.snapshot();
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(state.run.canStop, true);
+  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  f.rejectList(false);
+  assert.equal((await reopened.snapshot()).run.state, 'running');
+  assert.equal(f.starts, 1);
+});
+
+test('failed stop persists uncertainty through close and later terminal observation until positive stop receipt', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  f.rejectStop();
+  await assert.rejects(f.news.stop(), { code: 'UNAVAILABLE' });
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.equal((await reopened.snapshot()).run.canStop, true);
+  f.runs[0].record.state = 'completed';
+  await assert.rejects(reopened.prepare(), { code: 'BUSY' });
+  f.rejectStop(false);
+  assert.equal((await reopened.stop()).run, null);
+  assert.equal(f.starts, 1);
+});
+
+test('close preserves an owned agent and reopening publishes its completed artifact', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  await f.news.close();
+  assert.equal(f.stops, 0);
+  await f.result();
+  const state = await f.reopen().snapshot();
+  assert.equal(state.edition.mode, 'agent');
+  assert.equal(state.run, null);
+  assert.equal(f.starts, 1);
+});
+
+test('completed result re-applies preferences and feedback edited during curation', async t => {
+  const f = await fixture(t, { articles: [article('a'), article('b', sourceB), article('c', sourceB)] });
+  await f.news.prepare();
+  await edit(f.news, preferences => { preferences.sources = [sourceB]; preferences.topics.world = 'less'; });
+  await f.result((result, input) => ({ ...result, stories: input.articles.map(item => ({ articleId: item.id, excerpt: item.excerpt.slice(0, 20) })) }));
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.mode, 'agent');
+  assert.deepEqual(state.edition.stories.map(item => item.id), ['b']);
+});
+
+test('changing a source URL during collection cannot publish old-source material', async t => {
+  const f = await fixture(t, { available: false });
+  await f.news.prepare();
+  f.tomorrow();
+  const entered = deferred(), release = deferred();
+  f.setCollect(async () => { entered.resolve(); await release.promise; return { articles: [article('old-source')], warnings: [] }; });
+  const preparation = f.news.prepare();
+  await entered.promise;
+  await edit(f.news, preferences => { preferences.sources[0].url = 'https://replacement.example/feed'; });
+  release.resolve();
+  const state = await preparation;
+  assert.equal(state.edition.day, '2026-12-10');
+  assert.equal(state.edition.stories.some(item => item.id === 'old-source'), false);
+  assert.ok(state.warnings.length);
+});
+
+test('less-topic caps without dismissing, dismissal applies immediately, reset restores dismissed IDs and stale revisions conflict', async t => {
+  const f = await fixture(t, { available: false, articles: [article('a'), article('b'), article('c', sourceB)] });
+  const initial = await f.news.prepare();
+  const less = await f.news.feedback({ revision: initial.preferences.revision, articleId: 'a', action: 'less-topic' });
+  assert.deepEqual(less.feedback.dismissedArticleIds, []);
+  assert.equal(less.preferences.value.topics.science, 'less');
+  assert.equal(less.edition.stories.filter(story => story.topic === 'science').length, 1);
+  assert.ok(less.edition.stories.some(story => story.id === 'a'));
+  await assert.rejects(f.news.feedback({ revision: initial.preferences.revision, articleId: 'a', action: 'not-interested' }), { code: 'CONFLICT' });
+  const dismissed = await f.news.feedback({ revision: less.preferences.revision, articleId: 'a', action: 'not-interested' });
+  assert.equal(dismissed.edition.stories.some(story => story.id === 'a'), false);
+  await assert.rejects(f.news.feedback({ revision: less.preferences.revision, action: 'reset-dismissed' }), { code: 'CONFLICT' });
+  const reset = await f.news.feedback({ revision: dismissed.preferences.revision, action: 'reset-dismissed' });
+  assert.ok(reset.edition.stories.some(story => story.id === 'a'));
+  assert.equal(reset.preferences.value.topics.science, 'less');
+});
+
+test('empty or failed collection preserves the previous real edition day and never launches', async t => {
+  const f = await fixture(t, { available: false });
+  await f.news.prepare();
+  f.tomorrow();
+  f.setCollect(async () => { throw Error('All sources failed'); });
+  const state = await f.news.prepare();
+  assert.equal(state.edition.day, '2026-12-10');
+  assert.equal(state.edition.stories.length, 2);
+  assert.ok(state.warnings.length);
+  assert.equal(f.starts, 0);
+  const empty = await fixture(t, { articles: [] });
+  assert.equal((await empty.news.prepare()).edition, null);
+  assert.equal(empty.starts, 0);
+});
+
+test('concurrent explicit preparation does not duplicate collection or launch; stop cancels owned collection', async t => {
+  const f = await fixture(t);
+  const entered = deferred(), release = deferred();
+  f.setCollect(async (_sources, { signal }) => { entered.resolve(signal); await release.promise; return { articles: [article('a')], warnings: [] }; });
+  const preparation = f.news.prepare();
+  const signal = await entered.promise;
+  await assert.rejects(f.news.prepare(), { code: 'BUSY' });
+  await f.news.stop();
+  assert.equal(signal.aborted, true);
+  release.resolve();
+  await assert.rejects(preparation, { code: 'UNAVAILABLE' });
+  assert.equal(f.starts, 0);
+});
+
+test('bounded candidate input handles large UTF-8 collections without embedding content in prompt', async t => {
+  const articles = Array.from({ length: 120 }, (_, index) => ({ ...article(`a-${index}`), excerpt: '界'.repeat(3000) }));
+  const f = await fixture(t, { articles });
+  await f.news.prepare();
+  const { attempt } = await f.store.read();
+  const input = await f.store.readArtifact('input', attempt.id);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 262144);
+  assert.ok(input.articles.length > 0 && input.articles.length < articles.length);
+  assert.ok(f.runs[0].prompt.length <= 100000);
+  assert.equal(f.runs[0].prompt.includes('界'), false);
+});
+
+
+test('stop racing the initial preparation reservation prevents any later launch', async t => {
+  const f = await fixture(t);
+  const preparation = f.news.prepare();
+  const rejected = assert.rejects(preparation, { code: 'UNAVAILABLE' });
+  await f.news.stop();
+  await rejected;
+  assert.equal(f.starts, 0);
+  assert.equal((await f.news.snapshot()).run, null);
+});
+
+test('missing completed output and day rollover preserve fallback and retire completion', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  f.runs[0].record.state = 'completed';
+  const missing = await f.news.snapshot();
+  assert.equal(missing.edition.mode, 'source');
+  assert.equal(missing.run, null);
+  assert.ok(missing.warnings.length);
+  const rollover = await fixture(t);
+  await rollover.news.prepare();
+  await rollover.result();
+  rollover.tomorrow();
+  const state = await rollover.news.snapshot();
+  assert.equal(state.edition.day, '2026-12-10');
+  assert.equal(state.edition.mode, 'source');
+  assert.equal(state.run, null);
+  assert.ok(state.warnings.length);
+});
+
+test('a failed list record needs positive stop confirmation because Holi also uses failed for teardown errors', async t => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  f.runs[0].record.state = 'failed';
+  const state = await f.news.snapshot();
+  assert.equal(state.run.state, 'failed');
+  assert.equal(state.run.canStop, true);
+  await assert.rejects(f.news.prepare(), { code: 'BUSY' });
+  assert.equal((await f.news.stop()).run, null);
+  assert.equal(f.stops, 1);
+});
+
+test('feedback during curation cannot be undone by a later agent completion', async t => {
+  const f = await fixture(t);
+  const initial = await f.news.prepare();
+  await f.news.feedback({ revision: initial.preferences.revision, articleId: 'a', action: 'not-interested' });
+  await f.result((result, input) => ({ ...result, stories: input.articles.map(item => ({ articleId: item.id, excerpt: item.excerpt.slice(0, 20) })) }));
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.mode, 'agent');
+  assert.deepEqual(state.edition.stories.map(item => item.id), ['b']);
+});
+
+test('unknown mutation fields and invalid schemas are rejected without changing preferences or feedback', async t => {
+  const f = await fixture(t, { available: false });
+  const state = await f.news.prepare();
+  await assert.rejects(f.news.savePreferences({ revision: state.preferences.revision, preferences: state.preferences.value, extra: true }), { code: 'INVALID' });
+  await assert.rejects(f.news.savePreferences({ revision: 1, preferences: state.preferences.value }), { code: 'INVALID' });
+  await assert.rejects(f.news.feedback({ revision: state.preferences.revision, action: 'not-interested', articleId: 'a', extra: true }), { code: 'INVALID' });
+  await assert.rejects(f.news.feedback({ revision: state.preferences.revision, action: 'reset-dismissed', articleId: 1 }), { code: 'INVALID' });
+  await assert.rejects(f.news.feedback({ revision: state.preferences.revision, action: 'less-topic', articleId: 'invented' }), { code: 'INVALID' });
+  const unchanged = await f.news.snapshot();
+  assert.deepEqual(unchanged.preferences, state.preferences);
+  assert.deepEqual(unchanged.feedback, state.feedback);
+});
