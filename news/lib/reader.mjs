@@ -140,6 +140,9 @@ function extract(html, url) {
       'script,style,template,nav,footer,form,button,input,select,textarea,svg,math,iframe,object,embed,canvas,noscript,[hidden],[aria-hidden="true"]',
     ))
       element.remove();
+    const articleImage = document
+      .querySelector("article img[src]")
+      ?.getAttribute("src");
     let article;
     if (!restricted) {
       try {
@@ -150,7 +153,8 @@ function extract(html, url) {
         }).parse();
       } catch {}
     }
-    image ||= article?.content?.querySelector("img[src]")?.getAttribute("src");
+    image ||=
+      article?.content?.querySelector("img[src]")?.getAttribute("src") || articleImage;
     try {
       image = image ? publicSourceUrl(image, url).href : null;
     } catch {

@@ -185,6 +185,75 @@ test("unapproved collection publishes a finite source edition without launching"
   assert.equal(f.starts, 0);
 });
 
+test("agent editorial order survives publication reopen and feedback filtering", async (t) => {
+  const articles = [
+    article("a"),
+    article("b", sourceB, "2026-12-09T09:00:00.000Z"),
+    article("c", sourceB, "2026-12-08T09:00:00.000Z"),
+  ];
+  const f = await fixture(t, { articles });
+  await f.news.prepare();
+  await f.result((result, input) => ({
+    ...result,
+    stories: ["c", "b", "a"].map((id) => ({
+      articleId: id,
+      excerpt: input.articles.find((item) => item.id === id).excerpt.slice(0, 20),
+    })),
+  }));
+  assert.deepEqual(
+    (await f.news.snapshot()).edition.stories.map((story) => story.id),
+    ["c", "b", "a"],
+  );
+  const reopened = f.reopen();
+  const state = await reopened.snapshot();
+  assert.deepEqual(
+    state.edition.stories.map((story) => story.id),
+    ["c", "b", "a"],
+  );
+  await reopened.feedback({
+    revision: state.preferences.revision,
+    articleId: "c",
+    action: "not-interested",
+  });
+  assert.deepEqual(
+    (await reopened.snapshot()).edition.stories.map((story) => story.id),
+    ["b", "a"],
+  );
+});
+
+test("curation can select genuine title-only items without inventing excerpt text", async (t) => {
+  const f = await fixture(t, { articles: [{ ...article("headline"), excerpt: "" }] });
+  await f.news.prepare();
+  await f.result();
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.mode, "agent");
+  assert.deepEqual(
+    state.edition.stories.map((story) => [story.id, story.excerpt]),
+    [["headline", ""]],
+  );
+  assert.deepEqual(state.warnings, []);
+});
+
+test("curation cannot omit an available excerpt or invent one for a title-only item", async (t) => {
+  for (const [original, proposed] of [
+    ["Real source excerpt", ""],
+    ["", "Invented description"],
+  ]) {
+    const f = await fixture(t, {
+      articles: [{ ...article("headline"), excerpt: original }],
+    });
+    await f.news.prepare();
+    await f.result((result) => ({
+      ...result,
+      stories: [{ articleId: "headline", excerpt: proposed }],
+    }));
+    const state = await f.news.snapshot();
+    assert.equal(state.edition.mode, "source");
+    assert.equal(state.edition.stories[0].excerpt, original);
+    assert.ok(state.warnings.length > 0);
+  }
+});
+
 test("ordinary file writes can publish agent output without weakening private permissions", async (t) => {
   const f = await fixture(t);
   await f.news.prepare();

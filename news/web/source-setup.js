@@ -5,6 +5,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
   const timers = root.defaultView || globalThis;
   let source,
     save,
+    remove,
     generation = 0,
     debounce,
     pollTimer,
@@ -21,7 +22,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       prompt: $("#source-prompt").value.trim(),
       kind,
       label: $("#source-label").value.trim(),
-      topic: $("#source-topic").value.trim(),
+      topic: source.topic || "",
       ...(kind === "listing"
         ? {
             selectors: Object.fromEntries(
@@ -33,8 +34,9 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
   }
   function fill(value) {
     source = structuredClone(value);
-    for (const key of ["url", "prompt", "kind", "label", "topic"])
-      $("#source-" + key).value = value[key] || (key === "kind" ? "auto" : "");
+    for (const key of ["url", "prompt", "label"])
+      $("#source-" + key).value = value[key] || "";
+    $("#source-kind").value = value.kind === "page" ? "auto" : value.kind || "auto";
     for (const key of fields) $("#xpath-" + key).value = value.selectors?.[key] || "";
     $("#source-xpaths").hidden = value.kind !== "listing";
     $("#source-url").scrollLeft = 0;
@@ -108,11 +110,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
     status(
       result.message ||
         (ready
-          ? (result.source.kind === "feed"
-              ? "RSS / Atom feed"
-              : result.source.kind === "listing"
-                ? "Web listing"
-                : "Single page") +
+          ? (result.source.kind === "feed" ? "RSS / Atom feed" : "Web listing") +
             " · " +
             result.total +
             " items"
@@ -216,6 +214,11 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
     else dialog.removeAttribute("open");
   }
   $("#source-detect").addEventListener("click", () => run(true));
+  $("#source-prompt").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    void run(true);
+  });
   $("#source-retry").addEventListener("click", () =>
     pendingId
       ? show({ status: "running", id: pendingId }, generation)
@@ -223,6 +226,15 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
   );
   $("#source-stop").addEventListener("click", stop);
   $("#source-close").addEventListener("click", close);
+  $("#source-remove").addEventListener("click", async () => {
+    const control = $("#source-remove");
+    if (!remove || control.disabled) return;
+    control.disabled = true;
+    const onRemove = remove;
+    await close();
+    if (!dialog.open) onRemove();
+    else control.disabled = false;
+  });
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     void close();
@@ -254,12 +266,15 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
     void close();
   });
   return {
-    open(value, onSave) {
+    open(value, onSave, onRemove = null) {
       if (dialog.open) return;
       generation++;
       ready = false;
       pendingId = null;
       save = onSave;
+      remove = onRemove;
+      $("#source-remove").hidden = !onRemove;
+      $("#source-remove").disabled = false;
       fill(
         value || {
           id: crypto.randomUUID(),
@@ -281,7 +296,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       if (active?.status === "running") {
         fill(active.source);
         show(active, generation);
-      } else if (value) void run(value.kind === "auto");
+      } else if (value) void run(value.kind === "auto" || value.kind === "page");
     },
     destroy() {
       disposed = true;

@@ -28,6 +28,59 @@ async function fixture() {
 }
 const prefs = () => ({ sources: [], editionSize: 6, topics: {} });
 
+test("new editions default to twenty stories and accept larger positive targets", async (t) => {
+  const { vault, store } = await fixture();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const source = {
+    id: randomUUID(),
+    url: "https://example.test/feed",
+    kind: "feed",
+    label: "Example",
+    topic: "",
+  };
+  const initial = await store.read();
+  await store.writePreferences(initial.preferences.revision, {
+    ...initial.preferences.value,
+    sources: [source],
+  });
+  const articles = Array.from({ length: 35 }, (_, i) => ({
+    id: "story-" + i,
+    title: "Story " + i,
+    url: "https://example.test/" + i,
+    sourceId: source.id,
+    source: source.label,
+    topic: "",
+    publishedAt: null,
+    excerpt: "",
+  }));
+  const news = createNews({
+    store,
+    sources: { collect: async () => ({ articles, warnings: [] }) },
+    agent: { available: false },
+  });
+  t.after(() => news.close());
+  assert.equal((await news.prepare()).edition.stories.length, 20);
+  for (const size of [35, 1000]) {
+    const state = await news.snapshot();
+    await news.savePreferences({
+      revision: state.preferences.revision,
+      preferences: { ...state.preferences.value, editionSize: size },
+    });
+    assert.equal((await news.prepare()).edition.stories.length, 35);
+    assert.equal((await store.read()).edition.stories.length, 35);
+  }
+  const state = await store.read();
+  for (const editionSize of [0, -1, 1.5, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      store.writePreferences(state.preferences.revision, {
+        ...state.preferences.value,
+        editionSize,
+      }),
+      { code: "INVALID" },
+    );
+  }
+});
+
 test("persists preferences, detects stale revisions, and returns a vault-relative root", async () => {
   const { vault, store } = await fixture();
   const before = await store.read();
@@ -158,6 +211,7 @@ test("canonicalizes a symlinked vault without chmodding a symlinked storage pare
 test("returns safe last-valid feedback and preferences for malformed editable wrappers", async () => {
   const { vault, store } = await fixture();
   let snapshot = await store.read();
+  const defaults = structuredClone(snapshot.preferences.value);
   snapshot = await store.writePreferences(snapshot.preferences.revision, {
     ...prefs(),
     editionSize: 4,
@@ -178,7 +232,7 @@ test("returns safe last-valid feedback and preferences for malformed editable wr
   assert.equal(snapshot.preferences.value.editionSize, 4);
   const fresh = await createStore(vault).read();
   assert.deepEqual(fresh.feedback, { dismissedArticleIds: [] });
-  assert.deepEqual(fresh.preferences.value, prefs());
+  assert.deepEqual(fresh.preferences.value, defaults);
 });
 
 test("never exposes malformed edition or attempt records to callers", async () => {

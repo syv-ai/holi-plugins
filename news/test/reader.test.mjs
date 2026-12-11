@@ -117,6 +117,32 @@ test("shares article retrieval between raster thumbnails and reader requests", a
   assert.equal(requests.filter((item) => item.url.endsWith("/photo.png")).length, 1);
 });
 
+test("keeps an article header image when Readability drops it, resolving against the final URL", async (t) => {
+  const body = png(800, 675);
+  const { reader } = fixture(t, {
+    "/article": { status: 301, headers: { location: "/news/story" }, body: "" },
+    "/news/story": {
+      body:
+        '<html><head><title>A readable article</title></head><body><header><img src="/logo.png"></header><article><div class="et_post_meta_wrapper"><h1>A readable article</h1><img src="photo.png" width="800" height="675"></div><div class="entry-content">' +
+        ("<p>" + paragraph + "</p>").repeat(5) +
+        "</div></article></body></html>",
+    },
+    "/news/photo.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+  assert.equal((await reader.read(story)).available, true);
+});
+
+test("article fallback does not use a site header logo as a thumbnail", async (t) => {
+  const { reader } = fixture(t, {
+    "/article": {
+      body: html().replace("<body>", '<body><header><img src="/logo.png"></header>'),
+    },
+    "/logo.png": { body: png(), type: "image/png" },
+  });
+  assert.equal(await reader.image(story), null);
+});
+
 test("honors declared publisher restrictions and offers a non-readable fallback", async (t) => {
   const { reader } = fixture(t, {
     "/article": {

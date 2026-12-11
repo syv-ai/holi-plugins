@@ -382,6 +382,19 @@ test("prompt-only setup resolves a publisher and previews real items without sav
   assert.equal(result.preferences.value.sources.length, 0);
 });
 
+test("source setup rejects a single-page proposal instead of offering it as a new source", async (t) => {
+  const h = await setupJob(t);
+  await h.news.detectSource({ ...h.configured, url: "" }, h.id);
+  await h.complete({
+    url: "https://example.test/models",
+    kind: "page",
+    label: "Models",
+  });
+  const result = await h.news.snapshot();
+  assert.equal(result.sourceSetup.status, "error");
+  assert.equal(result.preferences.value.sources.length, 0);
+});
+
 test("prompt-only discovery cannot turn a private endpoint into a source", async (t) => {
   const h = await setupJob(t);
   await h.news.detectSource(
@@ -390,7 +403,7 @@ test("prompt-only discovery cannot turn a private endpoint into a source", async
   );
   await h.complete({
     url: "https://127.0.0.1/private",
-    kind: "page",
+    kind: "feed",
     label: "Private",
   });
   const result = await h.news.snapshot();

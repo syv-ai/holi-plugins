@@ -28,18 +28,25 @@ node lib/serve.mjs --vault /path/to/vault --port 43127
 ## Add a source
 
 Open **Sources & settings → Add a source**. Describe what you want to follow, such as
-“News from DR, Danmarks Radio”, or paste a public HTTPS URL. **Detect source** fills the
-source type, feed URL or XPath rules and previews real matching items. Open **Type &
-parameters** to change the result; edits refresh the preview. **Use source** adds it to
-the settings draft; **Save changes** makes it active.
+“News from DR, Danmarks Radio”. **Enter** or **Detect source** starts discovery;
+**Shift+Enter** adds a newline. **Type & parameters** stays collapsed for a new source;
+open it to supply an optional public HTTPS URL or edit the inferred label, source type
+and extraction rules. There is no Topic field. Detection previews real matching items.
+**Use source** adds it to the settings draft; **Save changes** makes it active.
+
+Settings lists sources by name. Click a name to edit and preview it; **Remove source**
+is inside that dialog and changes the draft only after active detection has stopped.
+Collection diagnostics live under the collapsed **Issues** section in Settings, not
+above the edition. Actionable operation and owned-run failures remain visible.
 
 Detection prefers RSS/Atom feeds. URL detection checks advertised feeds and a bounded
 set of common feed paths beneath the selected page, without adding unrelated unfiltered
 feeds to a URL with query filters. With Holi’s separately approved agent, discovery can
 identify a publisher from a description and actively search its website and the web for
 a suitable feed, even when the page does not advertise one. If no suitable feed is
-found, it proposes editable XPath rules for a real public listing. Single-page sources
-remain available for individual documents. For example,
+found, it proposes editable XPath rules for a real public listing. New setup offers
+feeds and listings, not single-page sources. Existing saved Page sources remain readable
+and are detected again when reconfigured; existing topic metadata is preserved. For example,
 `https://huggingface.co/models?pipeline_tag=text-generation&sort=created` can produce
 individual model entries rather than one story for the whole models page.
 
@@ -67,18 +74,21 @@ and [the discovery decision](docs/adr/0005-discover-and-verify-source-requests.m
 
 ## Local data and refresh
 
-Configure sources and topics in News. Data lives under the vault's `.holi/news`, not in
+Configure sources and edition size in News. Data lives under the vault's `.holi/news`, not in
 the code checkout. Files use private permissions (`0600`, directories `0700`). The
 editable files are:
 
 - `preferences.local.json`:
-  `{"value":{"sources":[],"editionSize":6,"topics":{}},"revision":"an-edit-marker"}`.
+  `{"value":{"sources":[],"editionSize":20,"topics":{}},"revision":"an-edit-marker"}`.
   Each source has `id` (a unique UUID), `url` (a public HTTPS URL), `kind` (`auto`,
-  `feed`, `listing`, or `page`), `label`, and `topic` (blank is allowed). Sources may
+  `feed`, or `listing`; legacy `page` remains readable), `label`, and `topic`
+  (blank for new sources). Sources may
   also have a `prompt` (up to 2,000 characters); listing sources require `selectors`
   with `items`, `title` and `link` XPath strings and optional `description`, `date` and
-  `image` expressions (up to 1,000 characters each). Edition size is 1–12; topic
-  preferences are `normal`, `less`, or `hide`.
+  `image` expressions (up to 1,000 characters each). Edition size defaults to 20 and
+  accepts positive whole numbers; existing saved counts are preserved. It is a target:
+  actual editions cannot exceed available eligible items or the bounded 120-candidate
+  collection. Existing topic preferences remain `normal`, `less`, or `hide`.
 - `feedback.local.json`: `{"dismissedArticleIds":[]}`.
 
 You may edit these files while News is running; preserve the JSON shape and private
@@ -93,6 +103,19 @@ rather than trusted.
 News refreshes on request and may prepare once per local day while its server is
 running. It is not always-on: Holi controls the sidebar server's lifetime, and there is
 no independent daemon or hosted scheduler when that process is stopped.
+
+## Editorial selection
+
+With agent approval, curation ranks collected items by importance, relevance to the
+source requests, novelty and recency. The first chosen item is the large lead story.
+Publication, reopening and live feedback preserve that order while filtering dismissed,
+hidden or otherwise ineligible stories. Without the agent, fallback editions keep
+source-balanced recent-first selection.
+
+Curation cannot invent article text. Available excerpts must remain verbatim; title-only
+items may have an empty excerpt rather than becoming impossible to select. It does not
+browse for missing context or promise independent fact-checking. See the
+[editorial curation decision](docs/adr/0006-ground-and-preserve-editorial-curation.md).
 
 ## Pictures and reading
 

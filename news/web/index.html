@@ -14,7 +14,6 @@
           >news<span>.</span></a
         >
         <div class="toolbar">
-          <span id="connection" role="status" aria-live="polite">Connecting…</span>
           <button id="refresh" type="button">Refresh edition</button>
           <button id="stop" type="button" hidden>Stop</button>
           <button id="settings" type="button">Sources &amp; settings</button>
@@ -52,14 +51,22 @@
           <div id="sources" class="sources"></div>
           <button id="add-source" type="button" class="secondary">Add a source</button>
           <label class="field"
-            >Stories per edition <span class="field-hint">1–12</span
-            ><input id="edition-size" type="number" min="1" max="12" required
+            >Stories per edition<input
+              id="edition-size"
+              type="number"
+              min="1"
+              step="1"
+              required
           /></label>
           <fieldset>
             <legend>Topic preferences</legend>
             <p class="field-hint">Less: one story. Hide: none.</p>
             <div id="topics" class="topics"></div>
           </fieldset>
+          <details id="settings-issues" hidden>
+            <summary>Issues</summary>
+            <div id="settings-warnings"></div>
+          </details>
           <p id="draft-error" class="error" role="alert" hidden></p>
           <div class="dialog-actions">
             <button id="reload-preferences" type="button" class="quiet" hidden>
@@ -91,14 +98,6 @@
                   placeholder="News from DR, Danmarks Radio"
                 ></textarea>
               </label>
-              <label class="field"
-                >URL <span class="field-hint">Optional</span
-                ><input
-                  id="source-url"
-                  type="url"
-                  maxlength="2048"
-                  placeholder="https://…"
-              /></label>
               <p class="field-hint">
                 Discovery may use your approved agent and web search.
               </p>
@@ -108,19 +107,22 @@
               <details id="source-parameters">
                 <summary>Type &amp; parameters</summary>
                 <label class="field"
+                  >URL <span class="field-hint">Optional</span
+                  ><input
+                    id="source-url"
+                    type="url"
+                    maxlength="2048"
+                    placeholder="https://…"
+                /></label>
+                <label class="field"
                   >Source type<select id="source-kind">
                     <option value="auto">Detect automatically</option>
                     <option value="feed">RSS / Atom feed</option>
                     <option value="listing">Web listing · XPath</option>
-                    <option value="page">Single page</option>
                   </select></label
                 >
                 <label class="field"
                   >Label<input id="source-label" maxlength="100"
-                /></label>
-                <label class="field"
-                  >Topic <span class="field-hint">Optional</span
-                  ><input id="source-topic" maxlength="60"
                 /></label>
                 <div id="source-xpaths" hidden>
                   <p class="field-hint">
@@ -180,6 +182,9 @@
             </section>
           </div>
           <div class="dialog-actions">
+            <button id="source-remove" type="button" class="quiet remove-source" hidden>
+              Remove source
+            </button>
             <button id="source-stop" type="button" class="secondary" hidden>
               Stop detection</button
             ><button id="source-use" type="submit" class="primary" disabled>

@@ -381,9 +381,9 @@ dialog::backdrop {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 12px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  display: block;
+  text-align: left;
+  font-size: 14px;
 }
 .field {
   display: grid;
@@ -399,26 +399,9 @@ dialog::backdrop {
   background: var(--surface);
   color: var(--ink);
 }
-.source-row .remove-source {
-  justify-self: start;
+.dialog-actions .remove-source {
+  margin-right: auto;
   color: var(--error);
-}
-.source-row label {
-  font-size: 12px;
-  color: var(--muted);
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-}
-.source-row input,
-.source-row select {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 8px;
-  background: var(--surface);
-  color: var(--ink);
 }
 .field-hint {
   color: var(--muted);
@@ -542,9 +525,6 @@ legend {
   }
   .edition-end {
     flex-direction: column;
-  }
-  .source-row {
-    grid-template-columns: 1fr;
   }
   .topics {
     grid-template-columns: 1fr;
@@ -712,16 +692,23 @@ legend {
 
 #source-dialog {
   width: min(960px, calc(100vw - 24px));
+  overflow: hidden;
 }
 .source-setup {
+  display: flex;
+  flex-direction: column;
   padding: 24px;
-  max-height: 90vh;
-  overflow: auto;
+  max-height: calc(90vh - 2px);
+  overflow: hidden;
+}
+.source-setup > .dialog-head,
+.source-setup > .dialog-actions {
+  flex-shrink: 0;
 }
 .source-setup-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  max-height: calc(90vh - 180px);
+  min-height: 0;
   overflow: auto;
   gap: 28px;
 }

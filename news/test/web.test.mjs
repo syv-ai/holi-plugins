@@ -46,8 +46,7 @@ const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
   limits: {
     maxSources: 20,
     minEditionSize: 1,
-    maxEditionSize: 12,
-    sourceKinds: ["auto", "feed", "page"],
+    sourceKinds: ["auto", "feed", "listing"],
     topicPreferences: ["normal", "less", "hide"],
   },
   feedbackActions: ["not-interested", "less-topic", "reset-dismissed"],
@@ -85,6 +84,18 @@ function harness(t, initial = snapshot()) {
       failure = null;
       return { status: 409, json: async () => result };
     }
+    if (op === "source-preview")
+      return {
+        status: 200,
+        json: async () => ({
+          ok: true,
+          value: {
+            source: JSON.parse(options.body).source,
+            items: [story(1)],
+            total: 1,
+          },
+        }),
+      };
     if (op === "article") {
       if (articleWait) await articleWait;
       return { status: 200, json: async () => ({ ok: true, value: articleResult }) };
@@ -234,8 +245,8 @@ test("reconnect polls status without launching a run, and failed cancellation st
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.calls.length, before + 1);
   assert.equal(h.calls.at(-1).url, "/api/status");
-  assert.match(
-    h.dom.window.document.querySelector(".warning").textContent,
+  assert.doesNotMatch(
+    h.dom.window.document.querySelector("#edition").textContent,
     /being refreshed/,
   );
   h.fail({ ok: false, code: "BUSY", message: "run still stopping" });
@@ -252,13 +263,13 @@ test("preference conflict preserves the draft and offers a reload", async (t) =>
   const h = harness(t);
   await new Promise((resolve) => setImmediate(resolve));
   h.dom.window.document.querySelector("#settings").click();
-  h.dom.window.document.querySelector("#sources input").value = "My changed label";
+  h.dom.window.document.querySelector("#edition-size").value = "35";
   h.dom.window.document
-    .querySelector("#sources input")
+    .querySelector("#edition-size")
     .dispatchEvent(new h.dom.window.Event("input"));
   const updated = snapshot();
   updated.preferences.revision = "r2";
-  updated.preferences.value.sources[0].label = "Other editor";
+  updated.preferences.value.editionSize = 7;
   h.update(updated);
   h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
   await settle();
@@ -268,10 +279,7 @@ test("preference conflict preserves the draft and offers a reload", async (t) =>
       new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
     );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    h.dom.window.document.querySelector("#sources input").value,
-    "My changed label",
-  );
+  assert.equal(h.dom.window.document.querySelector("#edition-size").value, "35");
   assert.equal(
     h.calls.find((call) => call.url === "/api/preferences").body.revision,
     "r1",
@@ -283,10 +291,7 @@ test("preference conflict preserves the draft and offers a reload", async (t) =>
   );
   h.dom.window.document.querySelector("#reload-preferences").click();
   await settle();
-  assert.equal(
-    h.dom.window.document.querySelector("#sources input").value,
-    "Other editor",
-  );
+  assert.equal(h.dom.window.document.querySelector("#edition-size").value, "7");
   h.app.destroy();
 });
 
@@ -338,64 +343,60 @@ test("unknown and failed owned runs expose their error and retry Stop", async (t
   }
 });
 
-test("settings allow blank topics and reject unsupported source URLs and field lengths", async (t) => {
+test("routine refresh status and collection diagnostics do not appear above the edition", async (t) => {
+  const initial = snapshot();
+  initial.warnings = [
+    "Agent result rejected: Agent result does not match the edition contract",
+  ];
+  const h = harness(t, initial);
+  await settle();
+  const doc = h.dom.window.document;
+  doc.querySelector("#refresh").click();
+  await settle();
+  assert.doesNotMatch(doc.querySelector("#notices").textContent, /up to date/i);
+  assert.doesNotMatch(
+    doc.querySelector("#edition").textContent,
+    /Agent result rejected/,
+  );
+  doc.querySelector("#settings").click();
+  assert.match(
+    doc.querySelector("#settings-issues").textContent,
+    /Agent result rejected/,
+  );
+});
+
+test("source names open editable parameters without exposing inline fields", async (t) => {
   const value = snapshot([{ ...story(1), topic: "" }]);
   value.preferences.value.sources[0].topic = "";
+  value.preferences.value.topics = {};
   const h = harness(t, value);
   await settle();
   const doc = h.dom.window.document;
   assert.equal(doc.querySelectorAll(".story-actions button")[1].disabled, true);
   doc.querySelector("#settings").click();
-  const inputs = doc.querySelectorAll("#sources input");
-  assert.equal(inputs[2].required, false);
-  const edit = (input, value) => {
-    input.value = value;
-    input.dispatchEvent(new h.dom.window.Event("input"));
-  };
-  const submit = () =>
-    doc
-      .querySelector("#preferences-form")
-      .dispatchEvent(
-        new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
-      );
-  for (const url of [
-    "http://example.test",
-    "https://user:pass@example.test",
-    "https://example.test:8443",
-  ]) {
-    edit(inputs[1], url);
-    submit();
-    await settle();
-    assert.equal(doc.querySelector("#draft-error").hidden, false);
-    assert.equal(
-      h.calls.some((call) => call.url === "/api/preferences"),
-      false,
+  const row = doc.querySelector("#sources button");
+  assert.equal(row.textContent, "Example");
+  assert.equal(doc.querySelector("#sources input, #sources select"), null);
+  assert.equal(doc.querySelector("#topics").closest("fieldset").hidden, true);
+  row.click();
+  await settle();
+  assert.equal(doc.querySelector("#source-dialog").open, true);
+  assert.equal(doc.querySelector("#source-url").value, "https://example.test/feed");
+  assert.equal(doc.querySelector("#source-parameters").open, true);
+  doc.querySelector("#source-remove").click();
+  await settle();
+  assert.equal(doc.querySelector("#source-dialog").open, false);
+  assert.equal(doc.querySelectorAll("#sources button").length, 0);
+  doc
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
     );
-  }
-  edit(inputs[1], "https://example.test:443/feed");
-  edit(inputs[0], "x".repeat(101));
-  submit();
   await settle();
   assert.equal(
-    h.calls.some((call) => call.url === "/api/preferences"),
-    false,
-  );
-  edit(inputs[0], "Example");
-  edit(inputs[2], "x".repeat(61));
-  submit();
-  await settle();
-  assert.equal(
-    h.calls.some((call) => call.url === "/api/preferences"),
-    false,
-  );
-  edit(inputs[2], "");
-  submit();
-  await settle();
-  assert.equal(doc.querySelector("#settings-dialog").open, false);
-  assert.equal(
-    h.calls.find((call) => call.url === "/api/preferences").body.preferences.sources[0]
-      .topic,
-    "",
+    h.calls.find((call) => call.url === "/api/preferences").body.preferences.sources
+      .length,
+    0,
   );
 });
 
@@ -522,20 +523,53 @@ test("reader picture failures end loading without collapsing its image region", 
   assert.match(hero.textContent, /No image available/);
 });
 
+test("settings omit Topic and Page choices without erasing legacy source metadata", async (t) => {
+  const initial = snapshot();
+  initial.preferences.value.sources[0].kind = "page";
+  const h = harness(t, initial);
+  await settle();
+  const doc = h.dom.window.document;
+  doc.querySelector("#settings").click();
+  assert.equal(doc.querySelector('#sources option[value="page"]'), null);
+  assert.equal(
+    Array.from(doc.querySelectorAll("#sources label")).some(
+      (label) => label.textContent.trim() === "Topic",
+    ),
+    false,
+  );
+  const count = doc.querySelector("#edition-size");
+  count.value = "35";
+  count.dispatchEvent(new h.dom.window.Event("input"));
+  doc
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await settle();
+  const saved = h.calls.find((call) => call.url === "/api/preferences");
+  assert.equal(saved.body.preferences.editionSize, 35);
+  assert.equal(saved.body.preferences.sources[0].kind, "page");
+  assert.equal(saved.body.preferences.sources[0].topic, "Design");
+});
+
 test("changing a source type opens validation without mutating the settings draft", async (t) => {
   const h = harness(t);
   await settle();
   const doc = h.dom.window.document;
   doc.querySelector("#settings").click();
-  const kind = doc.querySelector("#sources select");
-  const previous = kind.value;
-  kind.value = "page";
-  kind.dispatchEvent(new h.dom.window.Event("change"));
+  doc.querySelector("#sources button").click();
   await settle();
-  assert.equal(doc.querySelector("#source-dialog").open, true);
-  assert.equal(doc.querySelector("#source-kind").value, "page");
-  assert.equal(kind.value, previous);
+  const kind = doc.querySelector("#source-kind");
+  kind.value = "listing";
+  kind.dispatchEvent(new h.dom.window.Event("input"));
   doc.querySelector("#source-close").click();
   await settle();
-  assert.equal(doc.querySelector("#sources select").value, previous);
+  doc
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await settle();
+  const saved = h.calls.find((call) => call.url === "/api/preferences");
+  assert.equal(saved.body.preferences.sources[0].kind, "feed");
 });

@@ -4,7 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { publicSourceUrl } from "./sources.mjs";
 import { validSelectors } from "./listings.mjs";
 
-const defaults = { sources: [], editionSize: 6, topics: {} };
+const defaults = { sources: [], editionSize: 20, topics: {} };
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH = /^[a-f0-9]{16,64}$/i;
@@ -73,9 +73,8 @@ function validPreferences(v) {
     !exact(v, ["sources", "editionSize", "topics"]) ||
     !Array.isArray(v.sources) ||
     v.sources.length > 20 ||
-    !Number.isInteger(v.editionSize) ||
+    !Number.isSafeInteger(v.editionSize) ||
     v.editionSize < 1 ||
-    v.editionSize > 12 ||
     !object(v.topics)
   )
     return false;
@@ -128,7 +127,7 @@ function validEdition(v) {
     !["source", "agent"].includes(v.mode) ||
     !iso(v.generatedAt) ||
     !Array.isArray(v.stories) ||
-    v.stories.length > 12
+    v.stories.length > 120
   )
     return false;
   const ids = new Set();

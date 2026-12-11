@@ -42,8 +42,8 @@ export function mount(root = document, options = {}) {
 
   function notice(message, error = false) {
     notices.replaceChildren();
-    if (message) {
-      const node = text("p", message, error ? "notice error" : "notice");
+    if (message && error) {
+      const node = text("p", message, "notice error");
       notices.append(node);
     }
   }
@@ -301,8 +301,6 @@ export function mount(root = document, options = {}) {
 
   function render() {
     const snapshot = state.snapshot;
-    $("#connection", root).textContent = state.connected ? "Connected" : "Disconnected";
-    $("#connection", root).classList.toggle("connection-lost", !state.connected);
     $("#refresh", root).disabled = state.busy || state.preparing || state.stopping;
     $("#stop", root).hidden = !snapshot?.run?.canStop;
     $("#stop", root).disabled = state.stopping || !snapshot?.run?.canStop;
@@ -318,35 +316,11 @@ export function mount(root = document, options = {}) {
       edition.append(status("Connecting to your local News service.", "loading"));
       return;
     }
-    const warnings = [...(snapshot.warnings || [])];
-    if (snapshot.preferenceError)
-      warnings.unshift(
-        "Preferences could not be read. The existing edition remains available. Fix the preferences file, then reload saved preferences in Settings.",
-      );
-    for (const warning of warnings) edition.append(text("p", warning, "warning"));
     if (snapshot.run?.error)
       edition.append(
         text(
           "p",
           `${snapshot.run.error} Retry Stop to cancel the owned run. If it still fails, reconnect to the service and try Stop again.`,
-          "warning",
-        ),
-      );
-    if (!snapshot.agentAvailable)
-      edition.append(
-        text(
-          "p",
-          "Your agent is unavailable. Approve or reopen News in Settings to enable curation.",
-          "warning",
-        ),
-      );
-    if (snapshot.run?.state === "running" || state.busy || state.preparing)
-      edition.append(
-        text(
-          "p",
-          snapshot.run?.state === "running"
-            ? "Your edition is being refreshed."
-            : "Updating your edition…",
           "warning",
         ),
       );
@@ -543,7 +517,7 @@ export function mount(root = document, options = {}) {
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
     }
-    $("#sources", root).querySelector("input")?.focus();
+    $("#sources", root).querySelector("button")?.focus();
   }
 
   function renderSettings() {
@@ -551,73 +525,32 @@ export function mount(root = document, options = {}) {
     const sources = $("#sources", root);
     sources.replaceChildren();
     state.draft.sources.forEach((source, index) => {
-      const row = root.createElement("section");
-      row.className = "source-row";
-      const values = [
-        ["Label", "label", "text"],
-        ["Website or feed URL", "url", "url"],
-        ["Topic", "topic", "text"],
-      ];
-      for (const [label, key, type] of values) {
-        const field = root.createElement("label");
-        field.textContent = label;
-        const input = root.createElement("input");
-        input.type = type;
-        input.required = key !== "topic";
-        input.maxLength = { label: 100, url: 2048, topic: 60 }[key];
-        input.value = source[key] || "";
-        input.addEventListener("input", () => {
-          source[key] = input.value;
-        });
-        field.append(input);
-        row.append(field);
-      }
-      const kindLabel = root.createElement("label");
-      kindLabel.textContent = "Source type";
-      const kind = root.createElement("select");
-      for (const value of ["auto", "feed", "page", "listing"])
-        kind.append(option(value, value));
-      kind.value = source.kind;
-      kind.addEventListener("change", () => {
-        const candidate = { ...source, kind: kind.value };
-        if (candidate.kind !== "listing") delete candidate.selectors;
-        else
-          candidate.selectors ||= {
-            items: "//article",
-            title: ".//h2",
-            link: ".//a/@href",
-          };
-        kind.value = source.kind;
-        sourceEditor.open(candidate, (updated) => {
-          state.draft.sources[index] = updated;
-          renderSettings();
-        });
-      });
-      kindLabel.append(kind);
-      row.append(kindLabel);
-      row.append(
+      sources.append(
         button(
-          "Configure & preview",
+          source.label,
           () =>
-            sourceEditor.open(source, (updated) => {
-              state.draft.sources[index] = updated;
-              renderSettings();
-            }),
-          "secondary",
+            sourceEditor.open(
+              source,
+              (updated) => {
+                state.draft.sources[index] = updated;
+                renderSettings();
+              },
+              () => {
+                state.draft.sources.splice(index, 1);
+                renderSettings();
+              },
+            ),
+          "source-row",
         ),
       );
-      row.append(
-        button(
-          "Remove source",
-          () => {
-            state.draft.sources.splice(index, 1);
-            renderSettings();
-          },
-          "remove-source",
-        ),
-      );
-      sources.append(row);
     });
+    const issues = [...(state.snapshot?.warnings || [])];
+    if (state.snapshot?.preferenceError) issues.unshift(state.snapshot.preferenceError);
+    const issueList = $("#settings-warnings", root);
+    issueList.replaceChildren(
+      ...issues.map((message) => text("p", message, "warning")),
+    );
+    $("#settings-issues", root).hidden = issues.length === 0;
     $("#edition-size", root).value = state.draft.editionSize;
     const topics = $("#topics", root);
     topics.replaceChildren();
@@ -625,6 +558,7 @@ export function mount(root = document, options = {}) {
       ...Object.keys(state.draft.topics || {}),
       ...state.draft.sources.map((source) => source.topic).filter(Boolean),
     ]);
+    topics.closest("fieldset").hidden = names.size === 0;
     for (const topic of names) {
       const row = root.createElement("label");
       row.className = "topic-row";
@@ -650,8 +584,8 @@ export function mount(root = document, options = {}) {
   function validateDraft() {
     const draft = state.draft;
     const size = Number($("#edition-size", root).value);
-    if (!Number.isInteger(size) || size < 1 || size > 12)
-      return "Choose an edition size from 1 to 12.";
+    if (!Number.isSafeInteger(size) || size < 1)
+      return "Choose a positive whole number of stories.";
     if (draft.sources.length > 20) return "You can add at most 20 sources.";
     if (
       draft.sources.some((source) => !source.label.trim() || source.label.length > 100)

@@ -1,3 +1,24 @@
+export function selectRankedEdition(articles, preferences, dismissed = []) {
+  const blocked = new Set(dismissed),
+    seen = new Set(),
+    topics = new Set(),
+    output = [];
+  for (const article of articles) {
+    if (output.length >= preferences.editionSize) break;
+    if (
+      blocked.has(article.id) ||
+      seen.has(article.id) ||
+      preferences.topics[article.topic] === "hide" ||
+      (preferences.topics[article.topic] === "less" && topics.has(article.topic))
+    )
+      continue;
+    seen.add(article.id);
+    topics.add(article.topic);
+    output.push(article);
+  }
+  return output;
+}
+
 export function selectEdition(articles, preferences, dismissed = []) {
   const blocked = new Set(dismissed),
     seen = new Set(),

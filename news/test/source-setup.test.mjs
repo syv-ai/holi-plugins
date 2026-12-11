@@ -44,6 +44,131 @@ function result(body) {
   };
 }
 
+test("new source setup asks only for a prompt with URL under collapsed parameters", (t) => {
+  const h = mount(t, async () =>
+    assert.fail("Opening setup must not launch detection"),
+  );
+  h.editor.open(null, () => {});
+  const parameters = h.doc.querySelector("#source-parameters");
+  assert.equal(parameters.open, false);
+  assert.equal(h.doc.querySelector("#source-url").closest("details"), parameters);
+  assert.equal(h.doc.querySelector("#source-topic"), null);
+  assert.equal(h.doc.querySelector('#source-kind option[value="page"]'), null);
+  assert.equal(h.doc.activeElement, h.doc.querySelector("#source-prompt"));
+});
+
+test("Enter detects a source while Shift+Enter and composing text do not submit", async (t) => {
+  const requests = [];
+  const h = mount(t, async (_operation, body) => {
+    requests.push(body);
+    return result(body);
+  });
+  h.editor.open(null, () => {});
+  const prompt = h.doc.querySelector("#source-prompt");
+  prompt.value = "New Danish models from Hugging Face Hub";
+  for (const options of [{ shiftKey: true }, { isComposing: true }]) {
+    const event = new h.doc.defaultView.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    });
+    prompt.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, false);
+  }
+  assert.equal(requests.length, 0);
+  const enter = new h.doc.defaultView.KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  prompt.dispatchEvent(enter);
+  await settle();
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(requests[0].source.prompt, "New Danish models from Hugging Face Hub");
+  assert.equal(requests[0].source.url, "");
+  assert.equal(h.doc.querySelector("#source-use").disabled, false);
+});
+
+test("editing a source preserves its existing topic without asking for it", async (t) => {
+  const saved = [];
+  const h = mount(t, async (_operation, body) => result(body).sourceSetup);
+  h.editor.open(
+    {
+      id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+      url: "https://example.test/feed",
+      kind: "feed",
+      label: "Example",
+      topic: "Design",
+    },
+    (source) => saved.push(source),
+  );
+  await settle();
+  assert.equal(h.doc.querySelector("#source-topic"), null);
+  h.doc.querySelector("#source-use").click();
+  await settle();
+  assert.equal(saved[0].topic, "Design");
+});
+
+test("reconfiguring a legacy Page source detects a supported type before it can be used", async (t) => {
+  const saved = [];
+  const h = mount(t, async (_operation, body) => result(body));
+  h.editor.open(
+    {
+      id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+      url: "https://example.test/old-page",
+      kind: "page",
+      label: "Existing source",
+      topic: "Design",
+    },
+    (source) => saved.push(source),
+  );
+  await settle();
+  assert.equal(saved.length, 0);
+  assert.equal(h.doc.querySelector("#source-kind").value, "feed");
+  h.doc.querySelector("#source-use").click();
+  await settle();
+  assert.equal(saved[0].kind, "feed");
+  assert.equal(saved[0].topic, "Design");
+});
+
+test("removing a source requires its active detection to stop successfully", async (t) => {
+  let removed = 0,
+    allowStop = false;
+  const h = mount(t, async (operation, body) => {
+    if (operation === "source-stop") {
+      if (!allowStop) throw Error("Stop unconfirmed");
+      return {};
+    }
+    if (operation === "source-detect")
+      return { sourceSetup: { ...result(body).sourceSetup, status: "running" } };
+    return result(body).sourceSetup;
+  });
+  h.editor.open(
+    {
+      id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+      url: "https://example.test/feed",
+      kind: "feed",
+      label: "Example",
+      topic: "",
+    },
+    () => {},
+    () => removed++,
+  );
+  await settle();
+  h.doc.querySelector("#source-detect").click();
+  await settle();
+  h.doc.querySelector("#source-remove").click();
+  await settle();
+  assert.equal(removed, 0);
+  assert.equal(h.doc.querySelector("#source-dialog").open, true);
+  allowStop = true;
+  h.doc.querySelector("#source-remove").click();
+  await settle();
+  assert.equal(removed, 1);
+  assert.equal(h.doc.querySelector("#source-dialog").open, false);
+});
+
 test("oversized URL detection explains the download limit and can be retried", async (t) => {
   let oversized = true;
   const h = mount(t, async (_operation, body) => {
