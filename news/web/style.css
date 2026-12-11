@@ -628,7 +628,7 @@ legend {
   animation: image-shimmer 1.4s ease-in-out infinite;
 }
 .editorial-cover {
-  position: absolute;
+  position: relative;
   inset: 0;
   overflow: hidden;
   display: flex;

@@ -85,9 +85,8 @@ export function createReader({
     image(story) {
       const url = publicSourceUrl(story.url).href;
       return cached(images, url, 16, async () => {
-        const candidates = story.imageUrl
-          ? [story.imageUrl]
-          : (await load(story)).images;
+        const articleImages = story.imageUrl ? [] : (await load(story)).images;
+        const candidates = [...(story.imageUrls ?? []), story.imageUrl, ...articleImages].filter(Boolean);
         const attempt = async (candidate) =>
           schedule(async () => {
             try {
@@ -116,12 +115,16 @@ export function createReader({
               return null;
             }
           });
+        const attempted = new Set();
         for (const candidate of [...new Set(candidates)].slice(0, 8)) {
+          attempted.add(candidate);
           const result = await attempt(candidate);
           if (result) return result;
         }
-        if (story.imageUrl) {
+        if (story.imageUrl || story.imageUrls?.length) {
           for (const candidate of (await load(story)).images.slice(0, 8)) {
+            if (attempted.has(candidate)) continue;
+            attempted.add(candidate);
             const result = await attempt(candidate);
             if (result) return result;
           }
@@ -148,8 +151,8 @@ function extract(html, url) {
     const images = [];
     const addImage = (value) => {
       if (typeof value !== "string") return;
-      const candidate = value.trim().split(/\s+/)[0];
-      if (candidate && images.length < 24) images.push(candidate);
+      for (const candidate of value.split(",").map((part) => part.trim().split(/\s+/)[0]))
+        if (candidate && images.length < 24 && !images.includes(candidate)) images.push(candidate);
     };
     for (const meta of document.querySelectorAll(
       'meta[property="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]',
@@ -163,8 +166,11 @@ function extract(html, url) {
           if (!value || images.length >= 24) return;
           if (Array.isArray(value)) return value.forEach(visit);
           if (typeof value === "object") {
-            if (value.image) visit(value.image);
-            if (typeof value.url === "string" && value.width) addImage(value.url);
+            const types = [value["@type"]].flat().filter((type) => typeof type === "string");
+            if (types.some((type) => ["Article", "NewsArticle", "BlogPosting"].includes(type.split("/").at(-1)))) {
+              visit(value.image);
+            }
+            if (value && typeof value === "object" && !Array.isArray(value) && value["@type"] === "ImageObject" && typeof value.url === "string") addImage(value.url);
             if (value["@graph"]) visit(value["@graph"]);
           } else if (typeof value === "string") addImage(value);
         };
@@ -178,7 +184,7 @@ function extract(html, url) {
       element.remove();
     const articleImages = [];
     for (const image of document.querySelectorAll(
-      "article img, main img, figure img",
+      "article img, main article img, [itemprop='articleBody'] img",
     )) {
       for (const attribute of [
         "src",
@@ -194,9 +200,8 @@ function extract(html, url) {
       if (image.parentElement?.tagName === "PICTURE")
         for (const source of image.parentElement.querySelectorAll("source[srcset]"))
           addImage(source.getAttribute("srcset"));
-      articleImages.push(...images.splice(0));
     }
-    images.push(...articleImages.slice(0, 24));
+    images.push(...articleImages);
     let article;
     if (!restricted) {
       try {
