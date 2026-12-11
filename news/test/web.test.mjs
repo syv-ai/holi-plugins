@@ -260,6 +260,31 @@ test("finite edition shows a lead, two supporting stories and remaining stories"
   h.app.destroy();
 });
 
+test("cached discussion labels render no excerpt while genuine prose remains", async (t) => {
+  const excerpts = [
+    "Comments",
+    " cOmMeNtS… ",
+    "",
+    "Comments research examines public discussion.",
+    "Readers left comments on the research.",
+  ];
+  const initial = snapshot(
+    excerpts.map((excerpt, index) => ({ ...story(index), excerpt })),
+  );
+  const h = harness(t, initial);
+  await settle();
+  const cards = [...h.dom.window.document.querySelectorAll(".story")];
+  assert.equal(cards.length, excerpts.length);
+  assert.deepEqual(
+    cards.map((card) => [...card.querySelectorAll("p")].map((p) => p.textContent)),
+    [[], [], [], [excerpts[3]], [excerpts[4]]],
+  );
+  assert.deepEqual(
+    initial.edition.stories.map((item) => item.excerpt),
+    excerpts,
+  );
+});
+
 test("zero and one story editions have useful end states", async (t) => {
   const zero = harness(t, snapshot([]));
   await new Promise((resolve) => setImmediate(resolve));

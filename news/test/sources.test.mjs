@@ -40,6 +40,49 @@ test("collects RSS and Atom articles with safe stable links and null missing dat
   assert.equal(result.articles[0].publishedAt, "2024-01-02T03:04:05.000Z");
 });
 
+test("feed excerpts skip empty fields and standalone discussion labels without inventing text", async () => {
+  const cases = [
+    {
+      fields:
+        '<description><![CDATA[<a href="/discussion">Comments</a>]]></description><content><![CDATA[<p><b>Real article content.</b></p>]]></content>',
+      expected: "Real article content.",
+    },
+    {
+      fields:
+        "<content:encoded> </content:encoded><description>Genuine description.</description>",
+      expected: "Genuine description.",
+    },
+    {
+      fields:
+        "<description> cOmMeNtS… </description><summary>Comments!</summary><content> </content>",
+      expected: "",
+    },
+    { fields: "", expected: "" },
+    {
+      fields:
+        "<description>Comments research examines public discussion.</description><content>Lower priority content.</content>",
+      expected: "Comments research examines public discussion.",
+    },
+    {
+      fields: "<summary>Readers left comments on the research.</summary>",
+      expected: "Readers left comments on the research.",
+    },
+  ];
+  const feed = `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">${cases
+    .map(
+      ({ fields }, index) =>
+        `<entry><title>Story ${index}</title><link href="/story-${index}"/>${fields}</entry>`,
+    )
+    .join("")}</feed>`;
+  const result = await readerFor(() => response(feed, "application/atom+xml")).collect([
+    source,
+  ]);
+  assert.deepEqual(
+    result.articles.map((item) => item.excerpt),
+    cases.map(({ expected }) => expected),
+  );
+});
+
 test("auto discovers one feed from HTML and page collection excludes navigation and scripts", async () => {
   const requests = [];
   const reader = readerFor((url) => {

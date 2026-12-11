@@ -590,16 +590,14 @@ function parseFeed(text, base, source) {
     const publishedAt = Number.isFinite(timestamp)
       ? new Date(timestamp).toISOString()
       : null;
-    const content =
-      find(entry, "encoded") ??
-      find(entry, "description") ??
-      find(entry, "summary") ??
-      find(entry, "content");
+    const excerpt = ["encoded", "description", "summary", "content"]
+      .map((name) => textOf(find(entry, name)))
+      .find((value) => value && !/^\s*comments[\s\p{P}]*$/iu.test(value));
     const result = article(
       url,
       title,
       source,
-      textOf(content).slice(0, 3000),
+      (excerpt ?? "").slice(0, 3000),
       publishedAt,
     );
     const imageUrls = [];

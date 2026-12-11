@@ -279,7 +279,8 @@ export function mount(root = document, options = {}) {
     link.className = "story-link";
     heading.append(link);
     card.append(heading);
-    if (story.excerpt) card.append(text("p", story.excerpt));
+    if (story.excerpt && !/^\s*comments[\s\p{P}]*$/iu.test(story.excerpt))
+      card.append(text("p", story.excerpt));
     const actions = root.createElement("div");
     actions.className = "story-actions";
     const dismiss = button("", () => feedback(story, "not-interested"), "icon-button");
