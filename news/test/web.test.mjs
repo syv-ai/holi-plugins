@@ -39,6 +39,7 @@ const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
     stories,
   },
   run: null,
+  editionPending: false,
   agentAvailable: true,
   warnings: [],
   limits: {
@@ -92,7 +93,7 @@ function harness(
     const op = url.slice("/api/".length);
     if (op === "prepare" && deferPrepare) {
       current = structuredClone(current);
-      current.run = { state: "starting", canStop: true };
+      current.editionPending = true;
       await new Promise((resolve) => {
         finishPrepare = resolve;
       });
@@ -137,6 +138,7 @@ function harness(
     if (op === "stop") {
       current = structuredClone(current);
       current.run = null;
+      current.editionPending = false;
       finishPrepare?.();
     }
     if (op === "feedback" && options.body.includes("not-interested")) {
@@ -199,6 +201,9 @@ function harness(
     },
     deferPrepare() {
       deferPrepare = true;
+    },
+    finishPrepare() {
+      finishPrepare?.();
     },
   };
 }
@@ -814,4 +819,123 @@ test("edge-only intersections become visits and exposures when positive visibili
   await settle();
   assert.equal(visits().length, 1);
   assert.equal(exposures().length, 1);
+});
+
+test("refresh hides existing and provisional stories until the final edition is ready", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  h.intersect(".page");
+  await settle();
+  h.deferPrepare();
+  doc.querySelector("#refresh").click();
+  assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "true");
+  assert.equal(doc.querySelector(".story-link"), null);
+  await settle();
+  const pending = snapshot([story("provisional", "Preliminary headline")]);
+  pending.editionPending = true;
+  pending.run = { state: "running", canStop: true };
+  h.update(pending);
+  h.finishPrepare();
+  await settle();
+  const placeholder = doc.querySelector("#edition .edition");
+  assert.ok(placeholder);
+  assert.equal(doc.querySelector("#edition img, #edition a, #edition button"), null);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(doc.querySelector("#edition .edition"), placeholder);
+  assert.doesNotMatch(
+    doc.querySelector("#edition").textContent,
+    /Preliminary headline/,
+  );
+  assert.equal(h.calls.filter((call) => call.url === "/api/exposure").length, 0);
+  const ready = snapshot([story("final", "Final editorial headline")]);
+  ready.edition.mode = "agent";
+  ready.editionPending = false;
+  h.update(ready);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.deepEqual(
+    [...doc.querySelectorAll(".story-link")].map((link) => link.textContent),
+    ["Final editorial headline"],
+  );
+  assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "false");
+});
+
+test("reopened pending curation unblocks on terminal outcomes and disconnection", async (t) => {
+  for (const outcome of ["ready", "stopped", "failed", "unknown", "disconnected"]) {
+    const pending = snapshot();
+    pending.editionPending = true;
+    pending.run = { state: "running", canStop: true };
+    const h = harness(t, pending);
+    await settle();
+    const doc = h.dom.window.document;
+    assert.equal(doc.querySelector(".story-link"), null);
+    if (outcome === "disconnected") h.fail({ ok: false, code: "UNAVAILABLE" });
+    else {
+      const final = snapshot();
+      final.editionPending = false;
+      if (["failed", "unknown"].includes(outcome))
+        final.run = { state: outcome, canStop: true, error: "Retry Stop" };
+      h.update(final);
+    }
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+    await settle();
+    assert.ok(doc.querySelector(".story-link"));
+    assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "false");
+  }
+});
+
+test("source-only refresh and failed requests release the immediate placeholder", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const ready = snapshot([story("source", "Source-only final headline")]);
+  h.update(ready);
+  const refresh = h.app.refresh();
+  assert.equal(doc.querySelector(".story-link"), null);
+  await refresh;
+  assert.equal(
+    doc.querySelector(".story-link").textContent,
+    "Source-only final headline",
+  );
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "Collection unavailable" });
+  await h.app.refresh();
+  assert.equal(
+    doc.querySelector(".story-link").textContent,
+    "Source-only final headline",
+  );
+  assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "false");
+  assert.ok(doc.querySelector("#notices .error"));
+});
+
+test("Stop releases a pending gallery even when cancellation fails", async (t) => {
+  for (const fail of [false, true]) {
+    const pending = snapshot();
+    pending.editionPending = true;
+    pending.run = { state: "running", canStop: true };
+    const h = harness(t, pending);
+    await settle();
+    if (fail) h.fail({ ok: false, code: "BUSY", message: "Retry Stop" });
+    await h.app.stop();
+    const doc = h.dom.window.document;
+    assert.ok(doc.querySelector(".story-link"));
+    assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "false");
+    if (fail) assert.equal(doc.querySelector("#stop").disabled, false);
+  }
+});
+
+test("immediate Stop cannot launch preparation after the visit acknowledgment", async (t) => {
+  const h = harness(t);
+  await settle();
+  h.intersect(".page");
+  await settle();
+  const refreshing = h.app.refresh();
+  await h.app.stop();
+  await refreshing;
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/prepare"),
+    false,
+  );
+  assert.ok(h.dom.window.document.querySelector(".story-link"));
 });

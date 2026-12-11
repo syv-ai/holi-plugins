@@ -322,6 +322,7 @@ test("fallback precedes curation, exact artifact prompt produces grounded comple
   const initial = await f.news.prepare();
   assert.equal(initial.edition.mode, "source");
   assert.equal(initial.run.canStop, true);
+  assert.equal(initial.editionPending, true);
   const { input, attempt, result } = await f.result();
   const prompt = f.runs[0].prompt;
   for (const required of [
@@ -338,6 +339,7 @@ test("fallback precedes curation, exact artifact prompt produces grounded comple
   assert.equal(prompt.includes(input.articles[0].excerpt), false);
   const state = await f.news.snapshot();
   assert.equal(state.edition.mode, "agent");
+  assert.equal(state.editionPending, false);
   assert.equal(state.run, null);
   assert.equal(state.edition.stories[0].url, input.articles[0].url);
   assert.equal(state.edition.stories[0].excerpt, result.stories[0].excerpt);
@@ -407,6 +409,7 @@ test("invalid completed artifacts retain fallback, warn, and retire rather than 
       const state = await f.news.snapshot();
       assert.equal(state.edition.mode, "source");
       assert.equal(state.run, null);
+      assert.equal(state.editionPending, false);
       assert.ok(state.warnings.length > 0);
       await f.news.prepare();
       assert.equal(f.starts, 1);
@@ -674,6 +677,7 @@ test("concurrent explicit preparation does not duplicate collection or launch; s
   });
   const preparation = f.news.prepare();
   const signal = await entered.promise;
+  assert.equal((await f.news.snapshot()).editionPending, true);
   await assert.rejects(f.news.prepare(), { code: "BUSY" });
   const stopped = f.news.stop();
   assert.equal(signal.aborted, true);
@@ -1145,6 +1149,7 @@ test("an earlier pending result cannot replace a newer explicit edition", async 
     warnings: [],
   }));
   const refreshed = await f.news.prepare();
+  assert.equal(refreshed.editionPending, false);
   assert.equal(f.starts, 1);
   await f.result();
   const completed = await f.news.snapshot();
@@ -1182,7 +1187,9 @@ test("collection and explicit preparation share one in-flight fetch without bloc
   });
   const collecting = f.news.collect();
   await entered.promise;
+  assert.equal((await f.news.snapshot()).editionPending, false);
   const preparing = f.news.prepare();
+  assert.equal((await f.news.snapshot()).editionPending, true);
   await edit(f.news, (preferences) => {
     preferences.sources[0].label = "Renamed";
   });
@@ -1402,3 +1409,39 @@ for (const cancellation of ["stop", "close"]) {
     assert.equal(f.starts, 1);
   });
 }
+
+test("edition readiness follows only the current active curation, not retained ownership", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.news.collect()).editionPending, false);
+  assert.equal((await f.news.prepare()).editionPending, true);
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.equal((await reopened.snapshot()).editionPending, true);
+  f.rejectList();
+  assert.equal((await reopened.snapshot()).editionPending, false);
+  f.rejectList(false);
+  f.runs[0].record.state = "failed";
+  assert.equal((await reopened.snapshot()).editionPending, false);
+  assert.equal((await reopened.stop()).editionPending, false);
+  const sourceOnly = await fixture(t, { available: false });
+  assert.equal((await sourceOnly.news.prepare()).editionPending, false);
+});
+
+test("source discovery does not hide an existing edition", async (t) => {
+  const f = await fixture(t);
+  const before = await f.news.collect();
+  const detected = await f.news.detectSource(
+    {
+      id: randomUUID(),
+      url: "",
+      kind: "auto",
+      label: "New source",
+      prompt: "Find news from a publisher",
+    },
+    randomUUID(),
+  );
+  assert.equal(detected.run.state, "running");
+  assert.equal(detected.editionPending, false);
+  assert.deepEqual(detected.edition, before.edition);
+  assert.equal((await f.news.snapshot()).editionPending, false);
+});

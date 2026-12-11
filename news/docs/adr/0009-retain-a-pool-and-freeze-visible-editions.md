@@ -86,7 +86,23 @@ hides all stories, and never write agent attempts or launch curation.
 
 Explicit Refresh selects from the entire eligible retained pool. Build source-balanced
 fallback once, using publication evidence before first observation and softly preferring
-unexposed peers of comparable age. Persist it as the readable edition before delegation.
+unexposed peers of comparable age. Persist it as the recovery edition before delegation.
+The UI replaces the whole gallery immediately on explicit Refresh and keeps a stable,
+noninteractive shimmer through collection and approved curation. It reveals the ready
+edition once, without preliminary headlines, pictures or exposure acknowledgements.
+Without approved curation, source selection is final when collection finishes.
+
+Snapshots expose a transient, read-only `editionPending` flag, not a stored schema
+change. It covers explicit collection or a confirmed active curation bound to the
+current fallback edition key (`inputContentHash` when available), never source setup
+or background scans. Legacy attempts without that binding remain recoverable without
+artifact rewrites. A superseded attempt whose result cannot publish does not mask a
+newer source edition. Stop, rejected completion, terminal failure and uncertain run
+status release the placeholder while retaining ownership, readable recovery material
+and existing error/retry controls. A disconnected browser likewise restores readable
+material rather than waiting indefinitely. Reopening during confirmed active curation
+uses the same placeholder. Unchanged pending polls preserve its DOM; reduced motion
+disables its shimmer animation.
 In both modes, subsequent reads preserve order and only filter ineligible/dismissed or
 duplicate stories and apply the requested count; they never rerotate or backfill.
 Selection is bounded to 120 stories, while saved positive edition-size targets remain

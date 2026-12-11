@@ -875,3 +875,36 @@ legend {
   color: var(--accent);
   background: var(--accent-soft);
 }
+
+.edition-loading-status {
+  color: var(--muted);
+}
+.edition-placeholder .skeleton-block {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent-soft);
+}
+.edition-placeholder .skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--surface), transparent);
+  transform: translateX(-100%);
+  animation: image-shimmer 1.4s ease-in-out infinite;
+}
+.edition-placeholder .story-meta {
+  min-height: 12px;
+  width: 65%;
+}
+.edition-placeholder h2 {
+  min-height: 42px;
+}
+.edition-placeholder p.skeleton-block {
+  min-height: 36px;
+  width: 85%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .edition-placeholder .skeleton-block::after {
+    animation: none;
+  }
+}

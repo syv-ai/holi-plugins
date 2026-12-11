@@ -180,6 +180,7 @@ For version 2 input, read ALL immutable input chunks listed in chunks: each id r
 export function createNews({ store, sources, agent, now = () => new Date() }) {
   let closed = false,
     preparing = false,
+    collectingEdition = false,
     collecting = null,
     controller = null,
     timer = null,
@@ -432,6 +433,18 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       preferenceError: data.preferenceError,
       feedback: data.feedback,
       edition,
+      editionPending:
+        collectingEdition ||
+        Boolean(
+          pending(attempt) &&
+          attempt.purpose !== "source-setup" &&
+          !attempt.stopUnconfirmed &&
+          !runError &&
+          ["starting", "running"].includes(activeRun?.state) &&
+          attempt.day === dayFor(now()) &&
+          data.edition?.curationAttemptId !== attempt.id &&
+          (!attempt.inputContentHash || attempt.inputContentHash === data.editionKey),
+        ),
       run: pending(attempt)
         ? {
             state: activeRun?.state ?? "unknown",
@@ -610,6 +623,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     ensureOpen();
     if (preparing) throw fail("BUSY", "Preparation already running");
     preparing = true;
+    collectingEdition = true;
     const generation = preparationGeneration;
     try {
       await startup;
@@ -622,6 +636,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         if (generation !== preparationGeneration)
           throw fail("UNAVAILABLE", "Preparation was stopped");
         await reconcile();
+        collectingEdition = false;
         const data = await store.read();
         if (data.preferenceError) throw fail("INVALID", data.preferenceError);
         const at = now().toISOString(),
@@ -741,9 +756,11 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           warn("Agent start is unconfirmed; keeping the source edition");
         }
         schedule(attempt);
+        if (activeRun?.state === "completed") await reconcile();
         return view();
       });
     } finally {
+      collectingEdition = false;
       preparing = false;
     }
   }
@@ -979,6 +996,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       if (expectedSetupId) detections.get(expectedSetupId)?.abort();
       else {
         preparationGeneration++;
+        collectingEdition = false;
         controller?.abort();
         for (const detection of detections.values()) detection.abort();
       }

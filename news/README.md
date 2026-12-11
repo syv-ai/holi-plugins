@@ -121,7 +121,12 @@ renaming it or editing its selection request preserves ownership.
 Background collection never launches curation or replaces an existing edition, even on a
 new day or when feedback hides every story. It may create a source-only edition if none
 is saved. **Refresh** explicitly assembles a new finite edition from the entire eligible
-retained pool and, with approval, requests curation. Concurrent collection is shared,
+retained pool and, with approval, requests curation. The gallery immediately shows a
+shimmering placeholder through collection and approved curation, revealing only the
+ready edition, not preliminary source stories. Without approved curation, the source
+edition is ready when collection finishes. Stop, rejected results and agent/status
+failures restore a readable fallback or previous edition with the existing retry controls.
+The persisted source fallback remains available for recovery. Concurrent collection is shared,
 and network fetching does not block settings edits. Empty or failed collection retains
 valid older candidates; if none are eligible, Refresh keeps the previous edition and
 date rather than making it look new.

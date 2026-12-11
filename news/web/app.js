@@ -9,6 +9,7 @@ export function mount(root = document, options = {}) {
   const state = {
     snapshot: null,
     connected: false,
+    editionFailed: false,
     busy: false,
     preparing: false,
     stopping: false,
@@ -22,6 +23,7 @@ export function mount(root = document, options = {}) {
   const dialog = $("#settings-dialog", root);
   const notices = $("#notices", root);
   let editionSignature = null;
+  let refreshGeneration = 0;
   const view = root.defaultView || globalThis;
   const Observer = view.IntersectionObserver;
   let areaVisible = !Observer;
@@ -106,7 +108,7 @@ export function mount(root = document, options = {}) {
   async function exposeVisible() {
     const visit = activeVisit;
     const key = state.snapshot?.edition?.key;
-    if (!visible() || !visit?.acknowledged || !key) return;
+    if (!visible() || editionLoading() || !visit?.acknowledged || !key) return;
     if (exposureScope?.visit !== visit || exposureScope?.key !== key)
       exposureScope = { visit, key, sent: new Set(), pending: false };
     const scope = exposureScope;
@@ -170,8 +172,10 @@ export function mount(root = document, options = {}) {
       error.code = result?.code || "UNAVAILABLE";
       throw error;
     }
-    if (!["source-preview", "visit", "exposure"].includes(op))
+    if (!["source-preview", "visit", "exposure"].includes(op)) {
       state.snapshot = result.value;
+      state.editionFailed = false;
+    }
     state.connected = true;
     return result.value;
   }
@@ -328,9 +332,57 @@ export function mount(root = document, options = {}) {
     }
   }
 
+  function editionLoading() {
+    return (
+      state.preparing ||
+      (!state.editionFailed &&
+        state.connected &&
+        state.snapshot?.editionPending === true)
+    );
+  }
+
+  function editionPlaceholder() {
+    const wrap = text("div", "", "edition edition-placeholder");
+    const announcement = text("p", "Preparing your edition…", "edition-loading-status");
+    announcement.setAttribute("role", "status");
+    wrap.append(announcement);
+    const layout = text("div", "", "lead-layout");
+    const supporting = text("div", "", "supporting");
+    const rest = text("div", "", "rest");
+    layout.setAttribute("aria-hidden", "true");
+    rest.setAttribute("aria-hidden", "true");
+    const count = Math.min(
+      12,
+      Math.max(
+        3,
+        state.snapshot?.edition?.stories.length ||
+          state.snapshot?.preferences.value.editionSize ||
+          6,
+      ),
+    );
+    for (let index = 0; index < count; index++) {
+      const card = text("div", "", `story skeleton-card${index === 0 ? " lead" : ""}`);
+      card.append(
+        text("div", "", "art skeleton-block"),
+        text("div", "", "story-meta skeleton-block"),
+        text("h2", "", "skeleton-block"),
+        text("p", "", "skeleton-block"),
+      );
+      if (index === 0) layout.append(card);
+      else if (index < 3) supporting.append(card);
+      else rest.append(card);
+    }
+    layout.append(supporting);
+    wrap.append(layout, rest);
+    return wrap;
+  }
+
   function render() {
     if (state.stopped) return;
     const snapshot = state.snapshot;
+    const loading = editionLoading();
+    if (edition.getAttribute("aria-busy") !== String(loading))
+      edition.setAttribute("aria-busy", String(loading));
     const refreshing =
       state.preparing ||
       state.stopping ||
@@ -340,8 +392,12 @@ export function mount(root = document, options = {}) {
       refreshControl.setAttribute("aria-busy", String(refreshing));
     for (const [selector, property, value] of [
       ["#refresh", "disabled", state.busy || state.preparing || state.stopping],
-      ["#stop", "hidden", !snapshot?.run?.canStop],
-      ["#stop", "disabled", state.stopping || !snapshot?.run?.canStop],
+      ["#stop", "hidden", !(state.preparing || snapshot?.run?.canStop)],
+      [
+        "#stop",
+        "disabled",
+        state.stopping || !(state.preparing || snapshot?.run?.canStop),
+      ],
       ["#settings", "disabled", state.busy],
       [
         "#loading",
@@ -353,20 +409,28 @@ export function mount(root = document, options = {}) {
       if (control[property] !== value) control[property] = value;
     }
     queueExposure();
-    const signature = JSON.stringify([
-      snapshot?.edition && {
-        day: snapshot.edition.day,
-        stories: snapshot.edition.stories,
-      },
-      snapshot?.feedback,
-      snapshot?.run?.error,
-      state.busy,
-    ]);
+    const signature = JSON.stringify(
+      loading
+        ? ["edition-pending"]
+        : [
+            snapshot?.edition && {
+              day: snapshot.edition.day,
+              stories: snapshot.edition.stories,
+            },
+            snapshot?.feedback,
+            snapshot?.run?.error,
+            state.busy,
+          ],
+    );
     if (signature === editionSignature) return;
     editionSignature = signature;
     cardObserver?.disconnect();
     visibleCards.clear();
     edition.replaceChildren();
+    if (loading) {
+      edition.append(editionPlaceholder());
+      return;
+    }
     if (!snapshot) {
       edition.append(status("Connecting to your local News service.", "loading"));
       return;
@@ -488,11 +552,13 @@ export function mount(root = document, options = {}) {
   async function refresh() {
     if (state.preparing || state.stopping || state.busy) return;
     state.preparing = true;
+    const generation = refreshGeneration;
     notice("");
     render();
     try {
       const visit = activeVisit;
       const acknowledged = visit && (await acknowledgeVisit(visit));
+      if (generation !== refreshGeneration) return;
       if (visit && !acknowledged)
         throw Object.assign(
           new Error("Could not record this visit. Try Refresh again when connected."),
@@ -511,6 +577,7 @@ export function mount(root = document, options = {}) {
   async function stop() {
     if (state.stopping) return;
     state.stopping = true;
+    refreshGeneration++;
     render();
     try {
       await call("stop", {});
@@ -525,6 +592,7 @@ export function mount(root = document, options = {}) {
   }
 
   function handleError(error) {
+    state.editionFailed = true;
     state.connected = error.code !== "UNAVAILABLE";
     if (error.code === "CONFLICT") {
       $("#draft-error", root).textContent =
