@@ -132,7 +132,8 @@ News uses icon controls with accessible names and hover labels. When Holi provid
 `HOLI_BRIDGE_SCRIPT`, News serves that public hint script as a same-origin asset without
 weakening CSP or exposing credentials. Vim hints can discover its buttons, headlines
 and pictures; native settings and source dialogs require the host’s modal-hint support.
-The News document remains transparent.
+Unchanged status polls leave the document stable so they do not cancel active hints;
+real state changes still update the controls. The News document remains transparent.
 See [the reading and feedback decision](docs/adr/0007-use-original-pages-and-soft-interest-feedback.md).
 
 Pictures and thumbnail-discovery HTML are fetched by the plugin backend, not by an embedded

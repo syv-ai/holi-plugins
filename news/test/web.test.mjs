@@ -513,3 +513,29 @@ test("changing a source type opens validation without mutating the settings draf
   const saved = h.calls.find((call) => call.url === "/api/preferences");
   assert.equal(saved.body.preferences.sources[0].kind, "feed");
 });
+
+test("unchanged status polls leave the hint-observed document stable but real runs update controls", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const changes = [];
+  const observer = new h.dom.window.MutationObserver((records) =>
+    changes.push(...records),
+  );
+  observer.observe(doc.body, { childList: true, subtree: true, attributes: true });
+  t.after(() => observer.disconnect());
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(
+    changes.length,
+    0,
+    "an unchanged poll must not invalidate an active host hint session",
+  );
+  const running = snapshot();
+  running.run = { state: "running", canStop: true };
+  h.update(running);
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(doc.querySelector("#stop").hidden, false);
+  assert.equal(doc.querySelector("#stop").disabled, false);
+});

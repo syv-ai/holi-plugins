@@ -195,12 +195,20 @@ export function mount(root = document, options = {}) {
 
   function render() {
     const snapshot = state.snapshot;
-    $("#refresh", root).disabled = state.busy || state.preparing || state.stopping;
-    $("#stop", root).hidden = !snapshot?.run?.canStop;
-    $("#stop", root).disabled = state.stopping || !snapshot?.run?.canStop;
-    $("#settings", root).disabled = state.busy;
-    $("#loading", root).hidden =
-      Boolean(snapshot?.edition) || !(state.busy || state.preparing);
+    for (const [selector, property, value] of [
+      ["#refresh", "disabled", state.busy || state.preparing || state.stopping],
+      ["#stop", "hidden", !snapshot?.run?.canStop],
+      ["#stop", "disabled", state.stopping || !snapshot?.run?.canStop],
+      ["#settings", "disabled", state.busy],
+      [
+        "#loading",
+        "hidden",
+        Boolean(snapshot?.edition) || !(state.busy || state.preparing),
+      ],
+    ]) {
+      const control = $(selector, root);
+      if (control[property] !== value) control[property] = value;
+    }
     const { sourceSetup, ...editionSnapshot } = snapshot || {};
     const signature = JSON.stringify([editionSnapshot, state.busy, state.preparing]);
     if (signature === editionSignature) return;
