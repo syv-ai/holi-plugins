@@ -525,6 +525,31 @@ test("exhausted supplied pictures fall back to article candidates without retryi
   assert.equal(requests.filter(({ url }) => url.endsWith("/missing.png")).length, 1);
 });
 
+test("the known DR sharing graphic does not stand in for an article picture", async (t) => {
+  const { reader } = fixture(t, {
+    "/article": {
+      body: html(
+        '<meta property="og:image" content="https://asset.dr.dk/drdk/umbraco-images/oujpen2a/317.png?im=SmartCrop%2Csize%3D%28700%2C394%29">',
+      ),
+    },
+    "/drdk/umbraco-images/oujpen2a/317.png": { body: png(), type: "image/png" },
+  });
+  assert.equal(
+    await reader.image({ ...story, source: "DR", url: "https://www.dr.dk/article" }),
+    null,
+  );
+});
+
+test("a short-news page never borrows a sibling article photograph", async (t) => {
+  const { reader } = fixture(t, {
+    "/article": {
+      body: '<html><head><title>Current story</title></head><body><main><article><h1>Current story</h1><p>No photograph was supplied.</p></article><article><h2>Another story</h2><img src="/other.png"></article></main></body></html>',
+    },
+    "/other.png": { body: png(), type: "image/png" },
+  });
+  assert.equal(await reader.image(story), null);
+});
+
 test("unassociated JSON-LD images never become publisher thumbnails", async (t) => {
   const { reader, requests } = fixture(t, {
     "/article": {

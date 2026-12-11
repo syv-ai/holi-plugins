@@ -123,7 +123,7 @@ browse for missing context or promise independent fact-checking. See the
 ## Pictures and reading
 
 Headlines and pictures open the original page instead of an extracted reader. With a
-compatible Holi build and Browser enabled, they open in a native Holi browser tab;
+Holi 0.9.2-dev.521 or later and Browser enabled, they open in a native Holi browser tab;
 otherwise they open in the system browser. Publishers retain their layout, scripts, ads
 and access requirements. Browser tabs use Holi’s existing Vim controls. News does not
 iframe publisher pages or promise access through login, paywall or anti-bot checks.

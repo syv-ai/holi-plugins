@@ -229,9 +229,15 @@ function extract(html, url) {
       )
         element.remove();
     }
-    for (const image of document.querySelectorAll(
-      "article img, [itemprop='articleBody'] img, .article-content img, .entry-content img, .post-content img, .article-body img",
-    )) {
+    const regionSelector =
+      "article, [itemprop='articleBody'], .article-content, .entry-content, .post-content, .article-body";
+    const primaryRegion = document.querySelector("h1")?.closest(regionSelector);
+    const regions = Array.from(document.querySelectorAll(regionSelector)).filter(
+      (region) => !region.parentElement?.closest(regionSelector),
+    );
+    const region = primaryRegion ?? (regions.length === 1 ? regions[0] : null);
+    for (const image of region?.querySelectorAll("img") ?? []) {
+      if (image.closest("article") !== region.closest("article")) continue;
       for (const attribute of ["srcset", "data-srcset"])
         for (const candidate of srcsetCandidates(image.getAttribute(attribute)))
           images.add(candidate);
@@ -299,7 +305,14 @@ function imageCandidates(base) {
       )
         return;
       try {
-        const url = publicSourceUrl(value, base).href;
+        const candidate = publicSourceUrl(value, base);
+        if (
+          ["dr.dk", "www.dr.dk"].includes(new URL(base).hostname) &&
+          candidate.hostname === "asset.dr.dk" &&
+          candidate.pathname === "/drdk/umbraco-images/oujpen2a/317.png"
+        )
+          return;
+        const url = candidate.href;
         if (url.length > 2048 || seen.has(url)) return;
         seen.add(url);
         values.push(url);

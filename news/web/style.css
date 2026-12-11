@@ -637,6 +637,7 @@ legend {
   padding: clamp(14px, 3vw, 28px);
   background: var(--cover-bg, #e8e1d4);
   color: var(--cover-ink, #28251f);
+  text-decoration: none;
   text-align: left;
   isolation: isolate;
 }
@@ -678,7 +679,7 @@ legend {
 .cover-source {
   max-width: 70%;
   margin-bottom: 10px;
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.14em;
   font-weight: 700;
   opacity: 0.76;
@@ -702,6 +703,19 @@ legend {
   font-size: clamp(58px, 11vw, 118px);
   line-height: 1;
   opacity: 0.14;
+}
+.supporting .editorial-cover {
+  padding: 8px;
+  justify-content: center;
+}
+.supporting .cover-source,
+.supporting .cover-title {
+  display: none;
+}
+.supporting .cover-mark {
+  position: static;
+  font-size: 40px;
+  opacity: 0.5;
 }
 @keyframes image-shimmer {
   to {

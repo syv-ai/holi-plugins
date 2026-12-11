@@ -31,7 +31,10 @@ editions without the optional list remain valid; no read-time rewrite is needed.
 
 Article discovery prefers social image metadata, then article-associated JSON-LD, then
 images actually inside `article`, `articleBody`, or explicit article/entry/post-content
-containers. Remove navigation, complementary/advertising/related-story chrome before
+containers. Choose the region containing the page’s primary heading, or the sole
+unambiguous top-level article region. Do not borrow pictures from sibling or nested
+articles on short-news pages; ambiguous multi-article pages use the cover instead.
+Remove navigation, complementary/advertising/related-story chrome before
 collecting DOM images. Collect before Readability so article-header pictures survive
 its cleanup; do not promote generic images from `main`, `figure`, or Readability's
 chosen page fragment. Ordinary URL attributes remain whole, including spaces and
@@ -50,6 +53,13 @@ at most 256 pending nodes. Type and article-image arrays inspect their first 24 
 The same bounded traversal observes declared access restrictions; it does not recurse
 through attacker-controlled JSON. Truncated script lists or traversal conservatively
 mark article text restricted rather than treating an incomplete scan as permission.
+
+Exclude the observed DR default sharing globe at
+`asset.dr.dk/drdk/umbraco-images/oujpen2a/317.png` for DR articles: it is publisher
+branding reused across unrelated stories, not an article picture. Match that known
+asset path regardless of crop parameters, without guessing from arbitrary filenames or
+fetching a publisher homepage. Unknown publisher defaults may still require a specific
+rule when identified; metadata alone cannot prove visual relevance.
 
 Existing public HTTPS, redirect/DNS pinning, response-size, raster type, dimension,
 pixel, request ownership, and same-origin media constraints remain in force. Each
