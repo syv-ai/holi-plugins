@@ -426,18 +426,38 @@ dialog::backdrop {
     serif;
   margin: 0 0 18px;
 }
+.settings-section {
+  display: grid;
+  gap: 16px;
+}
+.settings-section + .settings-section {
+  border-top: 1px solid var(--line);
+  padding-top: 24px;
+  margin-top: 28px;
+}
+.settings-section h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
 .sources {
   display: grid;
-  gap: 13px;
-  margin: 12px 0;
+  gap: 4px;
 }
 .source-row {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 12px;
+  border: 0;
+  border-radius: 4px;
+  padding: 10px 12px;
   display: block;
   text-align: left;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 .field {
   display: grid;
@@ -452,6 +472,20 @@ dialog::backdrop {
   padding: 8px;
   background: var(--surface);
   color: var(--ink);
+}
+.edition-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  font-size: 14px;
+}
+.edition-setting input {
+  width: 88px;
+  text-align: right;
+}
+#preferences-form > .dialog-actions {
+  margin-top: 28px;
 }
 .dialog-actions .remove-source {
   margin-right: auto;

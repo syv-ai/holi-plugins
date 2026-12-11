@@ -59,20 +59,29 @@
             </button>
           </header>
           <p id="preference-error" class="error" hidden></p>
-          <div id="sources" class="sources"></div>
-          <button id="add-source" type="button" class="secondary">Add a source</button>
-          <label class="field"
-            >Stories per edition<input
-              id="edition-size"
-              type="number"
-              min="1"
-              step="1"
-              required
-          /></label>
-          <details id="settings-issues" hidden>
-            <summary>Issues</summary>
+          <section class="settings-section" aria-labelledby="sources-heading">
+            <div class="settings-section-head">
+              <h3 id="sources-heading">Sources</h3>
+              <button id="add-source" type="button" class="secondary">
+                Add a source
+              </button>
+            </div>
+            <div id="sources" class="sources"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="edition-heading">
+            <h3 id="edition-heading">Edition</h3>
+            <label class="field edition-setting"
+              >Stories per edition<input
+                id="edition-size"
+                type="number"
+                min="1"
+                step="1"
+                required
+            /></label>
+          </section>
+          <div id="settings-issues" hidden>
             <div id="settings-warnings"></div>
-          </details>
+          </div>
           <p id="draft-error" class="error" role="alert" hidden></p>
           <div class="dialog-actions">
             <button id="reload-preferences" type="button" class="quiet" hidden>
