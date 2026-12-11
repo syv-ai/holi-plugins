@@ -211,6 +211,9 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
   const pending = (attempt) => attempt && !attempt.retired;
   const startup = serialized(async () => {
     const data = await store.read();
+    await repairAutomatic(data).catch(() =>
+      warn("Automatic state needs repair; manual Refresh remains available"),
+    );
     schedule(data.attempt);
   });
 
@@ -223,6 +226,55 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       }).catch(() => warn("Agent status is unavailable"));
     }, 2000);
     timer.unref?.();
+  }
+
+  const automaticDue = (value) => {
+    const clock = now(),
+      day = dayFor(clock);
+    return (
+      clock.getHours() >= 6 &&
+      (!value.lastGeneratedDay || day > value.lastGeneratedDay) &&
+      (!value.reservation || day > value.reservation.day)
+    );
+  };
+  function automaticCurrent(day, generation) {
+    ensureCurrent(generation);
+    if (now().getHours() < 6 || dayFor(now()) !== day)
+      throw fail("CONFLICT", "Automatic edition time changed");
+    if (inspections.size || detections.size || sourceSetup?.status === "running")
+      throw fail("BUSY", "Source setup is busy");
+  }
+  async function repairAutomatic(data = undefined, generation = preparationGeneration) {
+    data ??= await store.read();
+    const edition = data.edition;
+    if (!edition?.automaticAttemptId) return;
+    const state = await store.readAutomatic();
+    if (
+      state.value.reservation?.id !== edition.automaticAttemptId ||
+      state.value.reservation.day !== edition.day
+    )
+      return;
+    if (state.value.lastGeneratedDay && state.value.lastGeneratedDay >= edition.day)
+      return;
+    await store.writeAutomatic(
+      {
+        ...state.value,
+        lastGeneratedDay: edition.day,
+        lastGeneratedAt: edition.generatedAt,
+      },
+      { expectedKey: state.key, beforeCommit: () => ensureCurrent(generation) },
+    );
+  }
+  async function checkAutomatic(attempt, generation) {
+    automaticCurrent(attempt.day, generation);
+    const state = await store.readAutomatic();
+    if (
+      state.value.reservation?.id !== attempt.id ||
+      state.value.reservation.day !== attempt.day ||
+      (state.value.lastGeneratedDay && state.value.lastGeneratedDay >= attempt.day)
+    )
+      throw fail("CONFLICT", "Automatic reservation changed");
+    automaticCurrent(attempt.day, generation);
   }
 
   async function retire(attempt) {
@@ -261,6 +313,8 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         return;
       }
       try {
+        if (attempt.purpose === "automatic-edition")
+          await checkAutomatic(attempt, generation);
         await store.writeEdition(
           {
             day: attempt.day,
@@ -269,11 +323,17 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
             sources: data.preferences.value.sources,
             stories,
             curationAttemptId: attempt.id,
+            ...(attempt.purpose === "automatic-edition"
+              ? { automaticAttemptId: attempt.id }
+              : {}),
           },
           {
             expectedRevision: data.preferences.revision,
             expectedEditionKey: data.editionKey,
-            beforeCommit: () => ensureCurrent(generation),
+            beforeCommit: () =>
+              attempt.purpose === "automatic-edition"
+                ? automaticCurrent(attempt.day, generation)
+                : ensureCurrent(generation),
           },
         );
         return;
@@ -283,19 +343,31 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     }
   }
 
-  async function reconcile() {
+  async function reconcile({ repairUnownedEdition = true } = {}) {
     const generation = preparationGeneration;
     const data = await store.read(),
       attempt = data.attempt;
     if (closed || !pending(attempt)) {
       activeRun = null;
+      if (!closed && repairUnownedEdition)
+        await repairAutomatic(data, generation).catch(() =>
+          warn("Automatic state needs repair; manual Refresh remains available"),
+        );
       return;
     }
     if (
       attempt.purpose !== "source-setup" &&
       data.edition?.curationAttemptId === attempt.id
     ) {
-      await retire(attempt);
+      try {
+        await repairAutomatic(data, generation);
+        await retire(attempt);
+      } catch {
+        warn(
+          "Automatic publication needs state repair; manual Refresh remains available",
+        );
+        schedule(attempt);
+      }
       return;
     }
     try {
@@ -389,6 +461,8 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
             };
           warn(`Agent result rejected: ${error.message}`);
         }
+        if (attempt.purpose === "automatic-edition")
+          await repairAutomatic(undefined, generation);
         await retire(attempt);
       } else if (run.state === "stopped") {
         await retire(attempt);
@@ -564,7 +638,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           if (owned.signal.aborted || generation !== preparationGeneration)
             throw fail("UNAVAILABLE", "Collection was stopped");
           try {
-            const pool = await store.mergeCollection(
+            await store.mergeCollection(
               {
                 articles: enabledArticles(
                   collection.articles ?? [],
@@ -582,29 +656,6 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
             ensureOpen();
             if (owned.signal.aborted || generation !== preparationGeneration)
               throw fail("UNAVAILABLE", "Collection was stopped");
-            if (!data.edition) {
-              const fallback = selectEdition(
-                pool.articles,
-                data.preferences.value,
-                data.feedback.dismissedArticleIds,
-                { at: now().toISOString() },
-              );
-              if (fallback.length)
-                await store.writeEdition(
-                  {
-                    day: dayFor(now()),
-                    mode: "source",
-                    generatedAt: now().toISOString(),
-                    sources: data.preferences.value.sources,
-                    stories: fallback,
-                  },
-                  {
-                    expectedRevision: data.preferences.revision,
-                    expectedEditionKey: data.editionKey,
-                    beforeCommit: () => ensureCurrent(generation, owned.signal),
-                  },
-                );
-            }
             return view();
           } catch (error) {
             if (error.code !== "CONFLICT" || retry === 2) throw error;
@@ -619,30 +670,72 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     return collecting;
   }
 
-  async function prepare({ visitId } = {}) {
+  async function prepare(request = {}) {
+    return prepareEdition(request);
+  }
+
+  async function autoPrepare() {
+    if (
+      closed ||
+      preparing ||
+      inspections.size ||
+      detections.size ||
+      sourceSetup?.status === "running"
+    )
+      return;
+    return prepareEdition({}, true);
+  }
+
+  async function prepareEdition({ visitId } = {}, automatic = false) {
+    const preparationView = () => {
+      collectingEdition = false;
+      return view();
+    };
     ensureOpen();
     if (preparing) throw fail("BUSY", "Preparation already running");
     preparing = true;
-    collectingEdition = true;
+    collectingEdition = !automatic;
     const generation = preparationGeneration;
     try {
       await startup;
       ensureOpen();
       if (generation !== preparationGeneration)
         throw fail("UNAVAILABLE", "Preparation was stopped");
-      await collect();
+      if (automatic) {
+        const state = await store.readAutomatic();
+        if (!automaticDue(state.value)) return;
+        const data = await store.read();
+        if (data.preferenceError) throw fail("INVALID", data.preferenceError);
+        if (!data.preferences.value.sources.length || pending(data.attempt)) return;
+        collectingEdition = true;
+        if (collecting) await collecting;
+      } else await collect();
       return await serialized(async () => {
         ensureOpen();
         if (generation !== preparationGeneration)
           throw fail("UNAVAILABLE", "Preparation was stopped");
-        await reconcile();
-        collectingEdition = false;
+        if (automatic) {
+          automaticCurrent(dayFor(now()), generation);
+        } else await reconcile();
+        await repairAutomatic().catch(() =>
+          warn("Automatic state needs repair; manual Refresh remains available"),
+        );
         const data = await store.read();
         if (data.preferenceError) throw fail("INVALID", data.preferenceError);
         const at = now().toISOString(),
           day = dayFor(now());
+        if (
+          automatic &&
+          (pending(data.attempt) || !data.preferences.value.sources.length)
+        )
+          return;
+        const automaticState = automatic ? await store.readAutomatic() : null;
+        if (automatic && !automaticDue(automaticState.value)) return;
         const pool = await store.readPool({ at });
-        const context = await store.readVisitContext(visitId, { at });
+        const context = await store.readVisitContext(visitId, {
+          at,
+          ...(automatic ? { cutoff: "latest" } : {}),
+        });
         ensureOpen();
         if (generation !== preparationGeneration)
           throw fail("UNAVAILABLE", "Preparation was stopped");
@@ -661,7 +754,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           warn(
             "No matching retained articles; keeping the previous edition and its date",
           );
-          return view();
+          return preparationView();
         }
         const id = randomUUID();
         const { input, chunks } = candidateInput(articles, data, id, day, context, at);
@@ -674,11 +767,13 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           articles: [...input.articles].sort((a, b) => a.id.localeCompare(b.id)),
         });
         if (
+          !automatic &&
           data.attempt?.retired &&
+          data.attempt.purpose !== "automatic-edition" &&
           data.attempt.day === day &&
           data.attempt.contentHash === contentHash
         )
-          return view();
+          return preparationView();
         if (
           pending(data.attempt) &&
           data.attempt.purpose !== "source-setup" &&
@@ -691,6 +786,22 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         ensureOpen();
         if (generation !== preparationGeneration)
           throw fail("UNAVAILABLE", "Preparation was stopped");
+        if (automatic) {
+          automaticCurrent(day, generation);
+          await store.writeAutomatic(
+            {
+              ...automaticState.value,
+              reservation: { day, id },
+            },
+            {
+              expectedKey: automaticState.key,
+              expectedRevision: data.preferences.revision,
+              beforeCommit: () => automaticCurrent(day, generation),
+            },
+          );
+          await checkAutomatic({ day, id }, generation);
+        }
+        const automaticAgent = automatic && agent.available;
         const generatedAt =
           data.edition && Date.parse(at) <= Date.parse(data.edition.generatedAt)
             ? new Date(Date.parse(data.edition.generatedAt) + 1).toISOString()
@@ -702,18 +813,27 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
             generatedAt,
             sources: data.preferences.value.sources,
             stories: fallback,
+            ...(automatic && !automaticAgent ? { automaticAttemptId: id } : {}),
           },
           {
             expectedRevision: data.preferences.revision,
             expectedEditionKey: data.editionKey,
-            beforeCommit: () => ensureCurrent(generation),
+            beforeCommit: () =>
+              automatic ? automaticCurrent(day, generation) : ensureCurrent(generation),
           },
         );
+        if (automatic && !automaticAgent) await repairAutomatic(saved, generation);
         input.fallbackEditionKey = saved.editionKey;
-        if (pending(data.attempt) || !agent.available || closed) return view();
+        if (
+          pending(data.attempt) ||
+          !(automatic ? automaticAgent : agent.available) ||
+          closed
+        )
+          return preparationView();
         const attempt = {
           id,
           day,
+          ...(automatic ? { purpose: "automatic-edition" } : {}),
           inputHash: hash(input),
           inputContentHash: saved.editionKey,
           contentHash,
@@ -729,12 +849,31 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           await store.writeArtifact("input", chunk.id, chunk.value);
         await store.writeArtifact("input", id, input);
         await store.writeArtifact("result", id, null);
-        await store.writeAttempt(attempt);
+        if (automatic) await checkAutomatic(attempt, generation);
+        await store.writeAttempt(
+          attempt,
+          automatic
+            ? {
+                expectedRevision: data.preferences.revision,
+                beforeCommit: () => automaticCurrent(day, generation),
+              }
+            : {},
+        );
         if (closed || generation !== preparationGeneration) {
           await retire(attempt);
           throw fail("UNAVAILABLE", "Preparation was stopped before launch");
         }
         try {
+          if (automatic) {
+            await checkAutomatic(attempt, generation);
+            const current = await store.read();
+            if (
+              current.preferences.revision !== data.preferences.revision ||
+              current.attempt?.id !== id
+            )
+              throw fail("CONFLICT", "Automatic input changed before launch");
+            automaticCurrent(day, generation);
+          }
           const receipt = await agent.start({
             prompt: promptFor(store, attempt, input),
             name: attempt.name,
@@ -757,7 +896,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         }
         schedule(attempt);
         if (activeRun?.state === "completed") await reconcile();
-        return view();
+        return preparationView();
       });
     } finally {
       collectingEdition = false;
@@ -908,6 +1047,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     snapshot,
     collect,
     prepare,
+    autoPrepare,
     visit(request) {
       return serialized(async () => {
         ensureOpen();
@@ -1003,7 +1143,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       try {
         return await serialized(async () => {
           ensureOpen();
-          await reconcile();
+          await reconcile({ repairUnownedEdition: false });
           const { attempt } = await store.read();
           if (
             expectedSetupId &&

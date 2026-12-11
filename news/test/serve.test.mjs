@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { once } from "node:events";
 import { createNewsServer } from "../lib/serve.mjs";
+import { createNews } from "../lib/news.mjs";
 import { createStore } from "../lib/store.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -77,6 +78,7 @@ function newsFixture(sources = []) {
     saved: [],
     feedback: [],
     prepared: 0,
+    automaticChecks: 0,
     collected: 0,
     visits: [],
     exposures: [],
@@ -111,6 +113,9 @@ function newsFixture(sources = []) {
       effects.prepared++;
       snapshot.edition = { day: "2026-01-01", stories: [] };
       return structuredClone(snapshot);
+    },
+    autoPrepare: async () => {
+      effects.automaticChecks++;
     },
     stop: async () => {
       effects.stopped++;
@@ -355,6 +360,7 @@ test("collects on listening and thirty minutes after completion without preparin
     news: fixture.news,
     setTimer: (callback, ms) => {
       scheduled++;
+      if (ms === 60 * 1000) return 43;
       tick = callback;
       delay = ms;
       return 42;
@@ -390,47 +396,136 @@ test("collects on listening and thirty minutes after completion without preparin
   assert.equal(fixture.effects.closed, 1);
 });
 
-test("does not auto-prepare existing daily editions or empty source lists", async (t) => {
-  for (const existing of [false, true]) {
-    const fixture = newsFixture(existing ? [{ id: "configured" }] : []);
-    if (existing)
-      fixture.update({
-        preferences: { value: { sources: [{ id: "configured" }] } },
-        edition: { day: "2026-01-01", stories: [] },
-      });
-    let tick;
-    await serve(t, {
-      news: fixture.news,
-      now: () => new Date(2026, 0, 1, 12),
-      setTimer: (callback) => {
-        tick = callback;
+test("startup and minute checks catch local six and waking days without changing collection cadence", async (t) => {
+  const vault = await mkdtemp(path.join(tmpdir(), "news-daily-server-"));
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const store = createStore(vault);
+  const source = {
+    id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+    url: "https://example.test/feed",
+    kind: "feed",
+    label: "Example",
+  };
+  await store.writePreferences((await store.read()).preferences.revision, {
+    sources: [source],
+    editionSize: 20,
+  });
+  let clock = new Date(2026, 11, 10, 5, 59),
+    collections = 0;
+  const news = createNews({
+    store,
+    agent: { available: false },
+    now: () => clock,
+    sources: {
+      collect: async () => {
+        collections++;
+        return {
+          articles: [
+            {
+              id: `item-${collections}`,
+              title: "Actual source item",
+              url: "https://example.test/item",
+              sourceId: source.id,
+              source: source.label,
+              publishedAt: null,
+              excerpt: "",
+            },
+          ],
+          warnings: [],
+        };
       },
-      clearTimer: () => {},
-    });
-    await settle();
-    await tick();
-    assert.equal(fixture.effects.prepared, 0);
-  }
+    },
+  });
+  const timers = new Map(),
+    cleared = new Set();
+  const { server, port } = await serve(t, {
+    news,
+    setTimer(callback, ms) {
+      timers.set(ms, callback);
+      return callback;
+    },
+    clearTimer(callback) {
+      cleared.add(callback);
+    },
+  });
+  const waitFor = async (condition) => {
+    for (let n = 0; n < 1000; n++) {
+      if (await condition()) return;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    assert.fail("Timed out waiting for observable News outcome");
+  };
+  await waitFor(() => timers.has(30 * 60 * 1000));
+  assert.equal((await news.snapshot()).edition, null);
+  const minute = timers.get(60 * 1000);
+  clock = new Date(2026, 11, 10, 6);
+  minute();
+  await waitFor(
+    async () => (await store.readAutomatic()).value.lastGeneratedDay === "2026-12-10",
+  );
+  const first = (await news.snapshot()).edition;
+  await call(port);
+  minute();
+  await settle();
+  assert.equal((await news.snapshot()).edition.key, first.key);
+  assert.equal(collections, 1);
+  clock = new Date(2026, 11, 12, 12);
+  minute();
+  await waitFor(
+    async () => (await store.readAutomatic()).value.lastGeneratedDay === "2026-12-12",
+  );
+  assert.equal(collections, 1);
+  await timers.get(30 * 60 * 1000)();
+  assert.equal(collections, 2);
+  const marker = await store.readAutomatic();
+  await new Promise((resolve) => server.close(resolve));
+  assert.ok(cleared.has(minute));
+  assert.ok(cleared.has(timers.get(30 * 60 * 1000)));
+  const schedules = [...timers];
+  clock = new Date(2026, 11, 13, 12);
+  minute();
+  assert.deepEqual([...timers], schedules);
+  assert.deepEqual(await store.readAutomatic(), marker);
 });
 
-test("does not automatically relaunch a pending owned run after startup", async (t) => {
+test("slow or failed automatic work never stalls collection, overlaps, or rearms after close", async (t) => {
   const fixture = newsFixture();
-  fixture.update({
-    preferences: { value: { sources: [{ id: "configured" }] } },
-    edition: null,
-    run: { state: "unknown", canStop: false },
-  });
-  let tick;
-  await serve(t, {
+  let release,
+    reject,
+    checks = 0;
+  fixture.news.autoPrepare = () => {
+    checks++;
+    return new Promise((resolve, refuse) => {
+      release = resolve;
+      reject = refuse;
+    });
+  };
+  const timers = new Map();
+  const { server } = await serve(t, {
     news: fixture.news,
-    setTimer: (callback) => {
-      tick = callback;
+    setTimer(callback, ms) {
+      timers.set(ms, callback);
+      return callback;
     },
-    clearTimer: () => {},
+    clearTimer() {},
   });
   await settle();
-  await tick();
-  assert.equal(fixture.effects.prepared, 0);
+  const minute = timers.get(60 * 1000);
+  minute();
+  await settle();
+  assert.equal(checks, 1);
+  await timers.get(30 * 60 * 1000)();
+  assert.equal(fixture.effects.collected, 2);
+  reject(Error("Automatic work failed"));
+  await settle();
+  minute();
+  await settle();
+  assert.equal(checks, 2);
+  await new Promise((resolve) => server.close(resolve));
+  release();
+  await settle();
+  minute();
+  assert.equal(checks, 2);
 });
 
 test("reader and media accept only current non-dismissed edition IDs", async (t) => {

@@ -36,6 +36,8 @@ export function createNewsServer({
   let closing = false;
   let timer;
   let collecting = false;
+  let automaticTimer;
+  let automaticWorking = false;
   let closePromise;
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 10_000, keepAliveTimeout: 1000 },
@@ -203,12 +205,32 @@ export function createNewsServer({
       }
     }
   }
-  server.once("listening", collect);
+  function automaticCheck() {
+    if (closing) return;
+    if (!automaticWorking) {
+      automaticWorking = true;
+      Promise.resolve()
+        .then(() => {
+          if (!closing) return news.autoPrepare();
+        })
+        .catch(() => {})
+        .finally(() => {
+          automaticWorking = false;
+        });
+    }
+    automaticTimer = setTimer(automaticCheck, 60 * 1000);
+    automaticTimer?.unref?.();
+  }
+  server.once("listening", () => {
+    collect();
+    automaticCheck();
+  });
   const originalClose = server.close.bind(server);
   server.close = (callback) => {
     if (!closePromise) {
       closing = true;
       clearTimer(timer);
+      clearTimer(automaticTimer);
       reader.close();
       closePromise = Promise.resolve()
         .then(() => news.close())

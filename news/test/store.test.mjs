@@ -636,3 +636,38 @@ test("cancellation during the final asynchronous storage check preserves the sav
   );
   assert.deepEqual(await readdir(path.join(vault, ".holi/news")), ["guard.local.json"]);
 });
+
+test("automatic state uses byte revisions, refuses stale writes and preserves bytes on cancellation", async (t) => {
+  const { vault, store } = await fixture();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const initial = await store.readAutomatic();
+  const claimed = {
+    ...initial.value,
+    reservation: { day: "2026-12-10", id: randomUUID() },
+  };
+  await store.writeAutomatic(claimed, { expectedKey: initial.key });
+  const saved = await store.readAutomatic();
+  const filename = path.join(vault, ".holi/news/auto.local.json");
+  assert.equal((await lstat(filename)).mode & 0o777, 0o600);
+  const bytes = await readFile(filename, "utf8");
+  await writeFile(filename, bytes + "\n");
+  const success = {
+    ...claimed,
+    lastGeneratedDay: "2026-12-10",
+    lastGeneratedAt: "2026-12-10T12:00:00.000Z",
+  };
+  await assert.rejects(store.writeAutomatic(success, { expectedKey: saved.key }), {
+    code: "CONFLICT",
+  });
+  assert.equal(await readFile(filename, "utf8"), bytes + "\n");
+  await assert.rejects(
+    store.writeAutomatic(success, {
+      expectedKey: (await store.readAutomatic()).key,
+      beforeCommit() {
+        throw Object.assign(Error("Stopped"), { code: "UNAVAILABLE" });
+      },
+    }),
+    { code: "UNAVAILABLE" },
+  );
+  assert.equal(await readFile(filename, "utf8"), bytes + "\n");
+});

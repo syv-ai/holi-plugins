@@ -15,6 +15,7 @@ const limits = {
   "feedback.local.json": 65536,
   "edition.local.json": 524288,
   "attempt.local.json": 65536,
+  "auto.local.json": 4096,
   "listing-seen.local.json": 524288,
   "pool.local.json": 8 * 1024 * 1024,
   "visits.local.json": 2 * 1024 * 1024,
@@ -129,13 +130,15 @@ function validEdition(v) {
     !exact(
       v,
       ["day", "mode", "generatedAt", "stories"],
-      ["sources", "sourceRevision", "curationAttemptId"],
+      ["sources", "sourceRevision", "curationAttemptId", "automaticAttemptId"],
     ) ||
     (Object.hasOwn(v, "sources") &&
       !validPreferences({ sources: v.sources, editionSize: 6, topics: {} })) ||
     (Object.hasOwn(v, "sourceRevision") && !digest(v.sourceRevision)) ||
     (v.curationAttemptId !== undefined &&
       (typeof v.curationAttemptId !== "string" || !UUID.test(v.curationAttemptId))) ||
+    (v.automaticAttemptId !== undefined &&
+      (typeof v.automaticAttemptId !== "string" || !UUID.test(v.automaticAttemptId))) ||
     !day(v.day) ||
     !["source", "agent"].includes(v.mode) ||
     !iso(v.generatedAt) ||
@@ -169,7 +172,8 @@ function validAttempt(v) {
         "stopUnconfirmed",
       ],
     ) &&
-      (v.purpose === undefined || v.purpose === "source-setup") &&
+      (v.purpose === undefined ||
+        ["source-setup", "automatic-edition"].includes(v.purpose)) &&
       ["contentHash", "inputContentHash"].every(
         (key) => !Object.hasOwn(v, key) || digest(v[key]),
       ) &&
@@ -187,6 +191,20 @@ function validAttempt(v) {
         v.launchState,
       ) &&
       (v.runId === null || (text(v.runId, 256) && Boolean(v.runId.trim()))))
+  );
+}
+
+function validAutomatic(value) {
+  return (
+    exact(value, ["version", "lastGeneratedDay", "lastGeneratedAt", "reservation"]) &&
+    value.version === 1 &&
+    ((value.lastGeneratedDay === null && value.lastGeneratedAt === null) ||
+      (day(value.lastGeneratedDay) && iso(value.lastGeneratedAt))) &&
+    (value.reservation === null ||
+      (exact(value.reservation, ["day", "id"]) &&
+        day(value.reservation.day) &&
+        typeof value.reservation.id === "string" &&
+        UUID.test(value.reservation.id)))
   );
 }
 
@@ -399,6 +417,27 @@ export function createStore(vault) {
         Date.parse(row.at) <= Date.parse(at),
     );
   }
+  async function automatic(directory) {
+    try {
+      const bytes = await raw(directory, "auto.local.json");
+      const value =
+        bytes === null
+          ? {
+              version: 1,
+              lastGeneratedDay: null,
+              lastGeneratedAt: null,
+              reservation: null,
+            }
+          : JSON.parse(bytes.toString("utf8"));
+      if (!validAutomatic(value)) throw Error();
+      return {
+        value,
+        key: bytes === null ? null : createHash("sha256").update(bytes).digest("hex"),
+      };
+    } catch (error) {
+      throw fail(error.code ?? "INVALID", "Automatic state is invalid or unsafe");
+    }
+  }
   const api = {
     root: path.join(".holi", "news"),
     observeListings: (articles, sources, timestamp) =>
@@ -436,6 +475,31 @@ export function createStore(vault) {
         }),
       ),
     read: () => withDirectory(snapshot),
+    readAutomatic: () => withDirectory(automatic),
+    writeAutomatic: (value, { expectedKey, expectedRevision, beforeCommit } = {}) =>
+      serialized(() =>
+        withDirectory(async (directory) => {
+          if (!validAutomatic(value)) throw fail("INVALID", "Invalid automatic state");
+          if (expectedKey === undefined)
+            throw fail("INVALID", "Automatic revision required");
+          await directory.replace(
+            "auto.local.json",
+            Buffer.from(JSON.stringify(value)),
+            4096,
+            async () => {
+              if ((await automatic(directory)).key !== expectedKey)
+                throw fail("CONFLICT", "Automatic state changed");
+              if (
+                expectedRevision !== undefined &&
+                (await revision(directory)) !== expectedRevision
+              )
+                throw fail("CONFLICT", "Stored data changed");
+            },
+            beforeCommit,
+          );
+          return automatic(directory);
+        }),
+      ),
     readPool: ({ at = new Date().toISOString() } = {}) =>
       withDirectory(async (directory) => {
         if (!iso(at)) throw fail("INVALID", "Invalid collection time");
@@ -511,7 +575,7 @@ export function createStore(vault) {
           return { visitId, previousVisitAt };
         }),
       ),
-    readVisitContext: (visitId, { at = new Date().toISOString() } = {}) =>
+    readVisitContext: (visitId, { at = new Date().toISOString(), cutoff } = {}) =>
       withDirectory(async (directory) => {
         if (!iso(at)) throw fail("INVALID", "Invalid context time");
         const value = await loadVisits(directory);
@@ -521,7 +585,9 @@ export function createStore(vault) {
             : value.visits.find((row) => row.visitId === visitId);
         if (visitId !== undefined && !visit) throw fail("INVALID", "Unknown visit");
         return {
-          previousVisitAt: visit?.previousVisitAt ?? null,
+          previousVisitAt:
+            (cutoff === "latest" ? value.visits.at(-1)?.at : visit?.previousVisitAt) ??
+            null,
           exposures: recentExposures(value.exposures, at),
         };
       }),
@@ -653,11 +719,19 @@ export function createStore(vault) {
           return snapshot(directory);
         }),
       ),
-    writeAttempt: (value) =>
+    writeAttempt: (value, { expectedRevision, beforeCommit } = {}) =>
       serialized(() =>
         withDirectory(async (directory) => {
           if (!validAttempt(value)) throw fail("INVALID", "Invalid attempt");
-          await atomic(directory, "attempt.local.json", value);
+          await atomic(
+            directory,
+            "attempt.local.json",
+            value,
+            undefined,
+            expectedRevision,
+            undefined,
+            beforeCommit,
+          );
         }),
       ),
     artifactPath(kind, id) {

@@ -167,3 +167,7 @@ reads in [ADR 0006](0006-ground-and-preserve-editorial-curation.md). Their sourc
 finite, native-storage and grounded-order rationale remains. The source-discovery,
 soft-interest feedback and image-alternative decisions in ADRs 0005, 0007 and 0008
 remain intact.
+
+The explicit-only replacement and collection-bootstrap decisions are narrowly superseded
+by [ADR 0010](0010-prepare-daily-automatic-editions.md). Its daily admission and latest
+actual-visit cutoff do not change this record's retention, grounding or ownership rules.

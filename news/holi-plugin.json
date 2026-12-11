@@ -5,6 +5,7 @@
   "description": "A daily curated edition from sources you choose.",
   "sidebar": {
     "label": "News",
+    "background": true,
     "icon": "newspaper",
     "serve": ["node", "lib/serve.mjs", "--vault", "{vault}", "--port", "{port}"]
   },

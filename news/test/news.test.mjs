@@ -101,9 +101,9 @@ async function fixture(
     },
   };
   const instances = [];
-  const reopen = () => {
+  const reopen = (storage = store) => {
     const news = createNews({
-      store,
+      store: storage,
       sources: { collect: (...args) => collect(...args) },
       agent,
       now: () => clock,
@@ -1037,7 +1037,9 @@ test("image alternatives survive candidate artifacts, publication and reopening"
 
 test("background collection retains edition identity and never launches curation", async (t) => {
   const f = await fixture(t);
-  const first = await f.news.collect();
+  f.setAvailable(false);
+  const first = await f.news.prepare();
+  f.setAvailable(true);
   assert.equal(f.starts, 0);
   f.tomorrow();
   f.setCollect(async () => ({
@@ -1098,7 +1100,9 @@ test("visible visits retry idempotently and curation freezes only relevant expos
     nextId = randomUUID();
   const first = await f.news.visit({ visitId: firstId });
   assert.deepEqual(first, { visitId: firstId, previousVisitAt: null });
-  const initial = await f.news.collect();
+  f.setAvailable(false);
+  const initial = await f.news.prepare();
+  f.setAvailable(true);
   assert.deepEqual(
     await f.news.expose({
       visitId: firstId,
@@ -1229,7 +1233,7 @@ test("close joins a cancelled collection and rejects late material without publi
 
 test("a hidden persisted edition is not replaced by background collection", async (t) => {
   const f = await fixture(t, { available: false, articles: [article("a")] });
-  const first = await f.news.collect();
+  const first = await f.news.prepare();
   const hidden = await f.news.feedback({
     revision: first.preferences.revision,
     articleId: "a",
@@ -1243,7 +1247,7 @@ test("a hidden persisted edition is not replaced by background collection", asyn
 
 test("invalid pool data cannot overwrite an existing valid edition", async (t) => {
   const f = await fixture(t, { available: false });
-  const before = await f.news.collect();
+  const before = await f.news.prepare();
   await writeFile(path.join(f.vault, ".holi/news/pool.local.json"), "{}");
   await assert.rejects(f.news.prepare(), { code: "INVALID" });
   assert.deepEqual((await f.news.snapshot()).edition, before.edition);
@@ -1296,7 +1300,9 @@ test("curation exposure context follows the supplied clock rather than wall time
   f.setClock("2020-01-02T12:00:00.000Z");
   const visitId = randomUUID();
   await f.news.visit({ visitId });
-  const initial = await f.news.collect();
+  f.setAvailable(false);
+  const initial = await f.news.prepare();
+  f.setAvailable(true);
   await f.news.expose({ visitId, editionKey: initial.edition.key, articleIds: ["a"] });
   f.setClock("2020-01-03T12:00:00.000Z");
   await f.news.prepare({ visitId });
@@ -1334,7 +1340,9 @@ test("recovery validates even unselected chunks before publishing a completed re
 
 test("invalid visit state preserves the readable edition and original corrupt bytes", async (t) => {
   const f = await fixture(t);
-  const fallback = await f.news.collect();
+  f.setAvailable(false);
+  const fallback = await f.news.prepare();
+  f.setAvailable(true);
   const filename = path.join(f.vault, ".holi/news/visits.local.json");
   await writeFile(filename, "{");
   await assert.rejects(f.news.prepare(), { code: "INVALID" });
@@ -1344,10 +1352,14 @@ test("invalid visit state preserves the readable edition and original corrupt by
 });
 
 for (const cancellation of ["stop", "close"]) {
-  for (const stage of ["pool", "bootstrap", "fallback"]) {
+  for (const stage of ["pool", "initial edition", "fallback"]) {
     test(`${cancellation} cancels a pending ${stage} commit without changing saved evidence`, async (t) => {
       const f = await fixture(t);
-      if (stage === "fallback") await f.news.collect();
+      if (stage === "fallback") {
+        f.setAvailable(false);
+        await f.news.prepare();
+        f.setAvailable(true);
+      }
       const before = await f.store.read();
       const editionPath = path.join(f.vault, ".holi/news/edition.local.json");
       const poolPath = path.join(f.vault, ".holi/news/pool.local.json");
@@ -1368,7 +1380,7 @@ for (const cancellation of ["stop", "close"]) {
         return write(...args);
       };
       f.setCollect(async () => ({ articles: [article("late")], warnings: [] }));
-      const work = stage === "fallback" ? f.news.prepare() : f.news.collect();
+      const work = stage === "pool" ? f.news.collect() : f.news.prepare();
       const rejected = assert.rejects(work, { code: "UNAVAILABLE" });
       await entered.promise;
       const cancelled = f.news[cancellation]();
@@ -1429,7 +1441,9 @@ test("edition readiness follows only the current active curation, not retained o
 
 test("source discovery does not hide an existing edition", async (t) => {
   const f = await fixture(t);
-  const before = await f.news.collect();
+  f.setAvailable(false);
+  const before = await f.news.prepare();
+  f.setAvailable(true);
   const detected = await f.news.detectSource(
     {
       id: randomUUID(),
@@ -1445,3 +1459,370 @@ test("source discovery does not hide an existing edition", async (t) => {
   assert.deepEqual(detected.edition, before.edition);
   assert.equal((await f.news.snapshot()).editionPending, false);
 });
+
+test("automatic editions wait for local six, persist daily admission and do not fetch", async (t) => {
+  const h = await fixture(t, { available: false });
+  let collections = 0;
+  h.setCollect(async () => {
+    collections++;
+    return { articles: [article("a")], warnings: [] };
+  });
+  h.setClock(new Date(2026, 11, 10, 5, 59));
+  await h.news.collect();
+  assert.equal((await h.news.snapshot()).edition, null);
+  await h.news.autoPrepare();
+  assert.equal((await h.news.snapshot()).edition, null);
+  h.setClock(new Date(2026, 11, 10, 6));
+  await h.news.autoPrepare();
+  const first = (await h.news.snapshot()).edition;
+  assert.equal(first.day, "2026-12-10");
+  assert.equal(collections, 1);
+  await h.news.close();
+  const reopened = h.reopen(createStore(h.vault));
+  await reopened.autoPrepare();
+  assert.equal((await reopened.snapshot()).edition.key, first.key);
+  h.tomorrow();
+  await reopened.autoPrepare();
+  assert.equal((await reopened.snapshot()).edition.day, "2026-12-11");
+  assert.equal(collections, 1);
+});
+
+test("manual refresh never consumes automatic admission, and missed days have no backlog", async (t) => {
+  const h = await fixture(t, {
+    available: false,
+    articles: [article("undated", sourceA, null)],
+  });
+  h.setClock(new Date(2026, 11, 10, 3));
+  const manual = await h.news.prepare();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  h.setClock(new Date(2026, 11, 13, 5, 59));
+  await h.news.autoPrepare();
+  assert.equal((await h.news.snapshot()).edition.key, manual.edition.key);
+  h.setClock(new Date(2026, 11, 13, 6));
+  h.setCollect(async () => ({
+    articles: [article("fresh", sourceA, null)],
+    warnings: [],
+  }));
+  await h.news.collect();
+  await h.news.autoPrepare();
+  const state = await h.store.readAutomatic();
+  assert.equal(state.value.lastGeneratedDay, "2026-12-13");
+  const autoKey = (await h.news.snapshot()).edition.key;
+  assert.notEqual(autoKey, manual.edition.key);
+  await h.news.prepare();
+  assert.deepEqual(await h.store.readAutomatic(), state);
+  await h.news.autoPrepare();
+  assert.deepEqual(await h.store.readAutomatic(), state);
+});
+
+test("manual refresh after six leaves a distinct automatic curation opportunity", async (t) => {
+  const h = await fixture(t);
+  await h.news.prepare();
+  await h.result();
+  await h.news.snapshot();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  await h.news.autoPrepare();
+  assert.equal(h.starts, 2);
+  assert.equal((await h.store.read()).attempt.purpose, "automatic-edition");
+});
+
+test("automatic curation reserves before launch and stamps only the final edition with latest real visit", async (t) => {
+  const h = await fixture(t);
+  const first = randomUUID(),
+    latest = randomUUID();
+  h.setClock(new Date(2026, 11, 10, 7));
+  await h.news.visit({ visitId: first });
+  h.setClock(new Date(2026, 11, 10, 8));
+  const receipt = await h.news.visit({ visitId: latest });
+  const visits = await readFile(path.join(h.vault, ".holi/news/visits.local.json"));
+  await h.news.collect();
+  const pending = await h.news.autoPrepare();
+  assert.equal(pending.editionPending, true);
+  const state = await h.store.readAutomatic();
+  const data = await h.store.read();
+  assert.equal(state.value.reservation.id, data.attempt.id);
+  assert.equal(state.value.lastGeneratedAt, null);
+  assert.equal(data.edition.automaticAttemptId, undefined);
+  assert.equal(
+    (await readInput(h.store, data.attempt.id)).previousVisitAt,
+    new Date(2026, 11, 10, 8).toISOString(),
+  );
+  assert.deepEqual(await h.news.visit({ visitId: latest }), receipt);
+  assert.deepEqual(
+    await readFile(path.join(h.vault, ".holi/news/visits.local.json")),
+    visits,
+  );
+  await h.result();
+  const ready = await h.news.snapshot();
+  assert.equal(ready.editionPending, false);
+  assert.equal(ready.edition.mode, "agent");
+  assert.equal((await h.store.read()).edition.automaticAttemptId, data.attempt.id);
+  assert.equal(
+    (await h.store.readAutomatic()).value.lastGeneratedAt,
+    ready.edition.generatedAt,
+  );
+});
+
+test("empty sources, empty pool and busy preparation defer without a reservation or extra collection", async (t) => {
+  const h = await fixture(t, { available: false });
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  await edit(h.news, (value) => {
+    value.sources = [];
+  });
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  await edit(h.news, (value) => {
+    value.sources = [sourceA];
+  });
+  const entered = deferred(),
+    release = deferred();
+  let collections = 0;
+  h.setCollect(async () => {
+    collections++;
+    entered.resolve();
+    await release.promise;
+    return { articles: [article("a")], warnings: [] };
+  });
+  const manual = h.news.prepare();
+  await entered.promise;
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  release.resolve();
+  await manual;
+  await h.news.autoPrepare();
+  assert.equal(collections, 1);
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, "2026-12-10");
+});
+
+test("automatic preparation joins background collection and uses retained evidence after network failure", async (t) => {
+  const h = await fixture(t, { available: false });
+  const entered = deferred(),
+    release = deferred();
+  let collections = 0;
+  h.setCollect(async () => {
+    collections++;
+    entered.resolve();
+    await release.promise;
+    return { articles: [article("a")], warnings: [] };
+  });
+  const collect = h.news.collect();
+  await entered.promise;
+  const auto = h.news.autoPrepare();
+  await h.news.autoPrepare();
+  release.resolve();
+  await Promise.all([collect, auto]);
+  assert.equal(collections, 1);
+  assert.equal((await h.news.snapshot()).edition.mode, "source");
+  h.tomorrow();
+  h.setCollect(async () => {
+    collections++;
+    throw Error("Offline");
+  });
+  const failed = h.news.collect();
+  await h.news.autoPrepare();
+  await failed;
+  assert.equal((await h.news.snapshot()).edition.day, "2026-12-11");
+  assert.equal(collections, 2);
+});
+
+for (const outcome of ["rejected", "stopped", "lost-receipt"]) {
+  test(`automatic ${outcome} spends the day without claiming success or blocking explicit retry`, async (t) => {
+    const h = await fixture(t);
+    if (outcome === "lost-receipt") h.loseReceipt();
+    await h.news.collect();
+    await h.news.autoPrepare();
+    if (outcome === "rejected") {
+      await h.result((result) => ({
+        ...result,
+        stories: [{ articleId: "invented", excerpt: "" }],
+      }));
+      await h.news.snapshot();
+    } else await h.news.stop();
+    const marker = await h.store.readAutomatic();
+    assert.equal(marker.value.lastGeneratedDay, null);
+    await h.news.close();
+    const reopened = h.reopen();
+    await reopened.autoPrepare();
+    assert.equal(h.starts, 1);
+    await reopened.prepare();
+    assert.equal(h.starts, 2);
+    assert.deepEqual(await h.store.readAutomatic(), marker);
+  });
+}
+
+test("a lost automatic launch receipt retains ownership and cannot launch another run", async (t) => {
+  const h = await fixture(t);
+  h.loseReceipt();
+  await h.news.collect();
+  await h.news.autoPrepare();
+  await h.news.close();
+  const reopened = h.reopen();
+  await reopened.autoPrepare();
+  const state = await reopened.snapshot();
+  assert.equal(state.run.state, "running");
+  h.tomorrow();
+  await reopened.autoPrepare();
+  assert.equal(h.starts, 1);
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, null);
+});
+
+test("published automatic editions repair a failed marker without reissue or lost ownership", async (t) => {
+  const h = await fixture(t);
+  await h.news.collect();
+  await h.news.autoPrepare();
+  const original = h.store.writeAutomatic;
+  let broken = true;
+  h.store.writeAutomatic = (value, options) => {
+    if (broken && value.lastGeneratedDay) throw Error("Disk unavailable");
+    return original(value, options);
+  };
+  await h.result();
+  const published = await h.news.snapshot();
+  assert.equal(published.edition.mode, "agent");
+  assert.equal((await h.store.read()).attempt.retired, false);
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, null);
+  await h.news.autoPrepare();
+  assert.equal(h.starts, 1);
+  broken = false;
+  await h.news.close();
+  const reopened = h.reopen();
+  assert.deepEqual((await reopened.snapshot()).edition, published.edition);
+  assert.equal((await h.store.read()).attempt.retired, true);
+  assert.equal(
+    (await h.store.readAutomatic()).value.lastGeneratedAt,
+    published.edition.generatedAt,
+  );
+  assert.equal(h.starts, 1);
+});
+
+for (const invalid of ["corrupt", "unsafe"]) {
+  test(`${invalid} automatic state fails closed without blocking manual editions`, async (t) => {
+    const h = await fixture(t, { available: false });
+    const filename = path.join(h.vault, ".holi/news/auto.local.json");
+    await writeFile(filename, "{", { mode: invalid === "unsafe" ? 0o644 : 0o600 });
+    await h.news.collect();
+    await assert.rejects(h.news.autoPrepare(), { code: "INVALID" });
+    assert.equal((await h.news.prepare()).edition.mode, "source");
+    assert.equal(await readFile(filename, "utf8"), "{");
+  });
+}
+
+test("local calendar highwater prevents clock rollback and repeated DST dates", async (t) => {
+  const h = await fixture(t, {
+    available: false,
+    articles: [article("a", sourceA, null)],
+  });
+  h.setClock(new Date(2026, 9, 25, 6));
+  await h.news.collect();
+  await h.news.autoPrepare();
+  const first = await h.store.readAutomatic();
+  h.setClock(new Date(2026, 9, 24, 23));
+  await h.news.autoPrepare();
+  h.setClock(new Date(2026, 9, 25, 5, 59));
+  await h.news.autoPrepare();
+  h.setClock(new Date(2026, 9, 25, 7));
+  await h.news.autoPrepare();
+  assert.deepEqual(await h.store.readAutomatic(), first);
+  h.setClock(new Date(2026, 10, 1, 5, 59));
+  h.setCollect(async () => ({
+    articles: [article("new", sourceA, null)],
+    warnings: [],
+  }));
+  await h.news.collect();
+  await h.news.autoPrepare();
+  assert.deepEqual(await h.store.readAutomatic(), first);
+  h.setClock(new Date(2026, 10, 1, 6));
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, "2026-11-01");
+  h.setClock(new Date(2026, 10, 2, 6));
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, "2026-11-02");
+});
+
+test("source setup and unretired owned runs defer automatic admission", async (t) => {
+  const h = await fixture(t);
+  await h.news.collect();
+  await h.news.detectSource(
+    { id: randomUUID(), url: "", kind: "auto", label: "New", prompt: "Follow Example" },
+    randomUUID(),
+  );
+  await h.news.autoPrepare();
+  assert.equal((await h.store.readAutomatic()).key, null);
+  assert.equal(h.starts, 1);
+  await h.news.stop();
+  await h.news.autoPrepare();
+  assert.equal(h.starts, 2);
+});
+
+test("source-only publication repairs a lost success marker across a fresh store", async (t) => {
+  const h = await fixture(t, { available: false });
+  await h.news.collect();
+  const write = h.store.writeAutomatic;
+  h.store.writeAutomatic = (value, options) => {
+    if (value.lastGeneratedDay) throw Error("No marker receipt");
+    return write(value, options);
+  };
+  await assert.rejects(h.news.autoPrepare());
+  const published = (await h.news.snapshot()).edition;
+  assert.ok(published);
+  assert.equal((await h.store.readAutomatic()).value.lastGeneratedDay, null);
+  await h.news.close();
+  const reopened = h.reopen(createStore(h.vault));
+  assert.deepEqual((await reopened.snapshot()).edition, published);
+  await reopened.autoPrepare();
+  assert.deepEqual((await reopened.snapshot()).edition, published);
+  assert.equal(
+    (await h.store.readAutomatic()).value.lastGeneratedAt,
+    published.generatedAt,
+  );
+});
+
+test("persistent marker failure after publication cannot block manual refresh", async (t) => {
+  const h = await fixture(t);
+  await h.news.collect();
+  await h.news.autoPrepare();
+  const write = h.store.writeAutomatic;
+  h.store.writeAutomatic = (value, options) => {
+    if (value.lastGeneratedDay) throw Error("Marker remains unavailable");
+    return write(value, options);
+  };
+  await h.result();
+  await h.news.snapshot();
+  h.setCollect(async () => ({ articles: [article("new")], warnings: [] }));
+  const manual = await h.news.prepare();
+  assert.equal(manual.edition.mode, "source");
+  assert.ok(manual.edition.stories.some((story) => story.id === "new"));
+  assert.equal(h.starts, 1);
+});
+
+for (const cancellation of ["stop", "close"]) {
+  for (const stage of ["reservation", "edition", "marker"]) {
+    test(`${cancellation} fences late automatic ${stage} commits`, async (t) => {
+      const h = await fixture(t, { available: false });
+      await h.news.collect();
+      const entered = deferred(),
+        release = deferred();
+      const method = stage === "edition" ? "writeEdition" : "writeAutomatic";
+      const write = h.store[method];
+      h.store[method] = async (...args) => {
+        if (stage !== "marker" || args[0].lastGeneratedDay) {
+          entered.resolve();
+          await release.promise;
+        }
+        return write(...args);
+      };
+      const work = h.news.autoPrepare();
+      const rejected = assert.rejects(work, { code: "UNAVAILABLE" });
+      await entered.promise;
+      const before = await h.store.read();
+      const marker = await h.store.readAutomatic();
+      const cancelling = h.news[cancellation]();
+      release.resolve();
+      await Promise.all([cancelling, rejected]);
+      assert.equal((await h.store.read()).editionKey, before.editionKey);
+      assert.deepEqual(await h.store.readAutomatic(), marker);
+      assert.equal(h.starts, 0);
+    });
+  }
+}

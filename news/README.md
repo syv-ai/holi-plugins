@@ -8,9 +8,12 @@ daily editions. Source-based editions work without agent approval.
 Use Holi at commit `92ef1aacb9` or a descendant containing its sidebar and agent
 support. Keep the plugin code **outside your vault**: clone this repository into a
 separate code checkout, then select that checkout's `news` folder with **Use folder** in
-Holi's plugin settings. Enable News for the vault and approve its setup command. Setup
-runs `npm ci --omit=dev --ignore-scripts` in the plugin folder; it needs Node.js 20.19
-or newer and npm. Open News from Holi's sidebar.
+Holi's plugin settings. Daily background operation additionally requires the companion
+Holi capability that supports `sidebar.background: true` and keeps enabled background
+sidebar servers running while Holi is open; older Holi versions do not provide that
+lifetime guarantee. Enable News for the vault and approve its setup command. Setup runs
+`npm ci --omit=dev --ignore-scripts` in the plugin folder; it needs Node.js 20.19 or
+newer and npm. Open News from Holi's sidebar.
 
 Secure storage currently requires macOS or glibc Linux and a matching native Koffi
 binary. Windows, musl Linux, and platforms without a loadable Koffi binary are not
@@ -103,10 +106,10 @@ conflict protection. On a conflict, your draft stays visible; close and reopen s
 to load the latest saved version before saving again. Invalid JSON or schema blocks
 saves and preparation, retains the process's last-valid preferences/feedback, and leaves
 a valid edition readable. Repair the file and reload. Do not manually edit edition,
-attempt, pool, visit/exposure, legacy listing observation, or input/result artifacts.
-Agent-created result files must also have `0600` permissions; unsafe files are rejected
-rather than trusted. Invalid pool or visit state blocks affected operations without
-rewriting that state or discarding a readable saved edition.
+attempt, automatic-generation state, pool, visit/exposure, legacy listing observation,
+or input/result artifacts. Agent-created result files must also have `0600` permissions;
+unsafe files are rejected rather than trusted. Invalid pool or visit state blocks
+affected operations without rewriting that state or discarding a readable saved edition.
 
 While Holi keeps the News server open, it collects immediately on startup and schedules
 the next collection 30 minutes after each cycle finishes, including failed cycles.
@@ -118,34 +121,69 @@ a feed. Pool metadata and bounded observation history have a separate file budge
 Changing a source URL, type or extraction rules cannot inherit its old candidates;
 renaming it or editing its selection request preserves ownership.
 
-Background collection never launches curation or replaces an existing edition, even on a
-new day or when feedback hides every story. It may create a source-only edition if none
-is saved. **Refresh** explicitly assembles a new finite edition from the entire eligible
-retained pool and, with approval, requests curation. The gallery immediately shows a
-shimmering placeholder through collection and approved curation, revealing only the
-ready edition, not preliminary source stories. Without approved curation, the source
-edition is ready when collection finishes. Stop, rejected results and agent/status
-failures restore a readable fallback or previous edition with the existing retry controls.
-The persisted source fallback remains available for recovery. Concurrent collection is shared,
-and network fetching does not block settings edits. Empty or failed collection retains
-valid older candidates; if none are eligible, Refresh keeps the previous edition and
-date rather than making it look new.
+Background collection only updates the pool: it never creates an edition or launches
+curation. Separately, News checks automatic generation on server startup and every 60
+seconds while Holi is open. It uses this machine's local calendar and never generates
+automatically from midnight through 05:59, even when yesterday was missed. At or after
+06:00, it admits at most one automatic attempt for today. Waking or reopening after
+missed days catches up only today's edition, without replaying historical days or
+scanning historical publisher pages. One-minute checks do not fetch sources. An admitted
+preparation joins an already running background collection and uses the eligible
+retained pool, including older evidence when collection fails.
+
+No configured sources, no eligible stories, or busy preparation, source inspection/setup
+or an unretired owned agent run defers without spending today's opportunity. Automatic
+preparation uses Holi's existing approved curation when available; without that
+approval, deterministic source selection is final. **Refresh** remains available at any
+hour, collects sources and explicitly assembles an edition. Manual Refresh never
+consumes or updates automatic admission or automatic success, before or after 06:00. An
+automatic attempt is distinct even when a manual edition has identical evidence.
+
+The private, bounded `auto.local.json` records version 1, `lastGeneratedDay` and
+`lastGeneratedAt` (both null until an actual final automatic success), and a
+`reservation` (null or `{day,id}`, where `id` is the attempt UUID). Reserving before
+publication or agent launch prevents duplicate automatic attempts across restart. Stop,
+rejected output, failure or a crash spends that day's reservation; News does not retry
+each minute. Use **Refresh** for an explicit retry. The saved day highwater prevents
+repeats when the clock moves backward, including daylight-saving changes. Corrupt or
+unsafe automatic state refuses automatic generation without overwriting it or blocking
+manual Refresh or preferences.
+
+Both manual and admitted automatic preparation show a shimmering placeholder through
+collection and approved curation, revealing only the final edition, not preliminary
+source headlines, pictures or exposures. Without approved curation, the source edition
+is final. Stop, rejected results and agent/status failures restore readable fallback
+material with existing retry controls. Empty pools keep the previous edition and date.
+Concurrent collection is shared, and network fetching does not block settings edits.
 
 Pool, editions, visits and owned agent attempts survive restart. Startup resumes
-collection and reconciles an owned attempt without duplicate launches or reissuing an
-already published edition. Stop cancels and joins an active collection; closing cancels
-collection but preserves owned agents for recovery. Unknown launch or stop receipts
-block replacement agents until ownership/termination can be confirmed. Holi controls the
-sidebar server's lifetime: nothing collects while that process is stopped, there is no
-daemon, and reopening cannot reconstruct stories that appeared and disappeared while
-News was closed.
+collection and reconciles owned attempts without duplicate launches or reissuing an
+already published edition. Final automatic editions carry `automaticAttemptId`; approved
+curation uses the reservation UUID as its curation attempt UUID. Its preliminary source
+fallback does not count as success. Edition publication and the success marker are
+separate atomic file replacements, not a multi-file transaction: startup and
+reconciliation repair the marker from the matching final edition without republishing.
+Ownership remains retained if that repair fails. Manual replacement tries repair first,
+but persistent marker failure does not block Refresh; replacing the only matching final
+edition in that situation can lose success bookkeeping, while the reservation still
+prevents another automatic attempt that day.
+
+Stop cancels and joins an active collection; closing cancels collection but preserves
+owned agents for recovery. Unknown launch or stop receipts block replacement agents
+until ownership/termination can be confirmed. Holi controls the server's lifetime:
+nothing collects or generates while that process is stopped. There is no daemon, and
+reopening cannot reconstruct stories that appeared and disappeared while News was
+closed. See the
+[daily automatic preparation decision](docs/adr/0010-prepare-daily-automatic-editions.md).
 
 ## Editorial selection
 
 With agent approval, curation ranks the entire retained eligible pool by importance,
 relevance to source requests, novelty and recency. It focuses on developments yesterday
-or since the **previous visible visit**, not merely stories newly fetched this visit. A
-major two-day-old development can lead ahead of trivial new items. Publication, first
+or since the **previous visible visit** on manual Refresh. Automatic preparation instead
+uses the latest actual visible visit start, without creating a visit or exposure.
+Neither mode treats newly fetched stories as necessarily new developments. A major
+two-day-old development can lead ahead of trivial new items. Publication, first
 observation and previous exposure are separate evidence; first seen does not prove an
 event just happened. The first chosen item is the large lead story.
 
@@ -160,7 +198,9 @@ Publication, reopening and live feedback preserve saved order in both modes, fil
 only; they do not rotate sources or backfill holes. Source-only fallback is assembled
 once using source-balanced recent-first selection, preferring unexposed peers of
 comparable age. An older pending curation cannot overwrite a newer explicit refresh.
-Unchanged same-day evidence and context do not launch the same retired curation again.
+Unchanged same-day manual evidence and context do not launch the same retired manual
+curation again; an automatic attempt still has its own daily admission, and manual
+Refresh can explicitly retry a stopped or rejected automatic attempt.
 
 Curation cannot invent article text. Available excerpts must remain verbatim; title-only
 items may have an empty excerpt rather than becoming impossible to select. It does not
