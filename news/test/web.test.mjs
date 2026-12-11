@@ -88,7 +88,8 @@ function harness(
   let finishPrepare = null;
   let deferPrepare = false;
   const visits = new Map();
-  const fetch = async (url, options) => {
+  const deferred = new Map();
+  const respond = async (url, options) => {
     calls.push({ url, options, body: JSON.parse(options.body) });
     const op = url.slice("/api/".length);
     if (op === "prepare" && deferPrepare) {
@@ -162,7 +163,22 @@ function harness(
       current.preferences.value = JSON.parse(options.body).preferences;
       current.preferences.revision = "r2";
     }
-    return { status: 200, json: async () => ({ ok: true, value: current }) };
+    const value = structuredClone(current);
+    return { status: 200, json: async () => ({ ok: true, value }) };
+  };
+  const fetch = async (url, options) => {
+    const op = url.slice("/api/".length);
+    const pending = deferred.get(op)?.shift();
+    if (pending && op === "prepare") {
+      current = structuredClone(current);
+      current.editionPending = true;
+    }
+    const response = await respond(url, options);
+    if (!pending) return response;
+    const replacement = await pending.promise;
+    return replacement === undefined
+      ? response
+      : { status: 200, json: async () => ({ ok: true, value: replacement }) };
   };
   const app = mount(dom.window.document, { fetch });
   t.after(() => app.destroy());
@@ -198,6 +214,15 @@ function harness(
     },
     update(value) {
       current = value;
+    },
+    deferNext(operation) {
+      let release;
+      const promise = new Promise((resolve) => {
+        release = resolve;
+      });
+      if (!deferred.has(operation)) deferred.set(operation, []);
+      deferred.get(operation).push({ promise });
+      return release;
     },
     deferPrepare() {
       deferPrepare = true;
@@ -963,4 +988,175 @@ test("immediate Stop cannot launch preparation after the visit acknowledgment", 
     false,
   );
   assert.ok(h.dom.window.document.querySelector(".story-link"));
+});
+
+test("settings conflict during curation preserves the pending gallery and draft", async (t) => {
+  const pending = snapshot([story("fallback", "Interim fallback")]);
+  pending.editionPending = true;
+  pending.run = { state: "running", canStop: true };
+  const h = harness(t, pending);
+  await settle();
+  const doc = h.dom.window.document;
+  const placeholder = doc.querySelector(".edition-placeholder");
+  doc.querySelector("#settings").click();
+  doc.querySelector("#edition-size").value = "35";
+  const updated = structuredClone(pending);
+  updated.preferences.revision = "r2";
+  h.update(updated);
+  const releaseStatus = h.deferNext("status");
+  doc
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await settle();
+  assert.equal(doc.querySelector("#draft-error").hidden, false);
+  assert.equal(doc.querySelector("#edition-size").value, "35");
+  assert.equal(doc.querySelector(".story-link"), null);
+  assert.equal(doc.querySelector(".edition-placeholder"), placeholder);
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/exposure"),
+    false,
+  );
+  releaseStatus();
+  await settle();
+  assert.equal(doc.querySelector(".edition-placeholder"), placeholder);
+  doc.querySelector("#close-settings").click();
+  doc.querySelector("#settings").click();
+  doc.querySelector("#edition-size").value = "35";
+  doc
+    .querySelector("#preferences-form")
+    .dispatchEvent(
+      new h.dom.window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await settle();
+  assert.equal(doc.querySelector("#settings-dialog").open, false);
+  assert.equal(doc.querySelector(".edition-placeholder"), placeholder);
+  doc.querySelector("#settings").click();
+  assert.equal(doc.querySelector("#edition-size").value, "35");
+});
+
+test("Stop releases preparation waiting for a visit and prevents a late launch", async (t) => {
+  const h = harness(t);
+  await settle();
+  const releaseVisit = h.deferNext("visit");
+  h.intersect(".page");
+  await settle();
+  const doc = h.dom.window.document;
+  doc.querySelector("#refresh").click();
+  assert.equal(doc.querySelector(".story-link"), null);
+  assert.equal(doc.querySelector("#stop").disabled, false);
+  doc.querySelector("#stop").click();
+  await settle();
+  assert.ok(doc.querySelector(".story-link"));
+  assert.equal(doc.querySelector("#refresh").disabled, false);
+  releaseVisit();
+  await settle();
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/prepare"),
+    false,
+  );
+  assert.equal(h.calls.filter((call) => call.url === "/api/stop").length, 1);
+});
+
+test("status disconnection releases local preparation and invalidates its delayed visit", async (t) => {
+  const h = harness(t);
+  await settle();
+  const releaseVisit = h.deferNext("visit");
+  h.intersect(".page");
+  await settle();
+  const refreshing = h.app.refresh();
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "offline" });
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  const doc = h.dom.window.document;
+  assert.ok(doc.querySelector(".story-link"));
+  assert.equal(doc.querySelector("#refresh").disabled, false);
+  releaseVisit();
+  await refreshing;
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/prepare"),
+    false,
+  );
+});
+
+test("an old status response cannot unmask a newly prepared curation", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const releaseStatus = h.deferNext("status");
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  const pending = snapshot([story("fallback", "Interim fallback")]);
+  pending.editionPending = true;
+  pending.run = { state: "running", canStop: true };
+  h.update(pending);
+  await h.app.refresh();
+  const placeholder = doc.querySelector(".edition-placeholder");
+  releaseStatus();
+  await settle();
+  assert.equal(doc.querySelector(".story-link"), null);
+  assert.equal(doc.querySelector(".edition-placeholder"), placeholder);
+});
+
+test("a delayed prepare response cannot restore loading after Stop", async (t) => {
+  const h = harness(t);
+  await settle();
+  const releasePrepare = h.deferNext("prepare");
+  const refreshing = h.app.refresh();
+  await settle();
+  await h.app.stop();
+  const doc = h.dom.window.document;
+  assert.ok(doc.querySelector(".story-link"));
+  releasePrepare();
+  await refreshing;
+  assert.ok(doc.querySelector(".story-link"));
+  assert.equal(doc.querySelector("#edition").getAttribute("aria-busy"), "false");
+  assert.equal(doc.querySelector("#stop").hidden, true);
+});
+
+test("an obsolete refresh finally cannot release a newer refresh placeholder", async (t) => {
+  const h = harness(t);
+  await settle();
+  const releaseOld = h.deferNext("prepare");
+  const oldRefresh = h.app.refresh();
+  await settle();
+  await h.app.stop();
+  const releaseNew = h.deferNext("prepare");
+  const newRefresh = h.app.refresh();
+  await settle();
+  releaseOld();
+  await oldRefresh;
+  const doc = h.dom.window.document;
+  assert.equal(doc.querySelector("#refresh").disabled, true);
+  assert.equal(doc.querySelector(".story-link"), null);
+  assert.equal(doc.querySelector("#stop").disabled, false);
+  releaseNew(snapshot([story("new", "Fresh final edition")]));
+  await newRefresh;
+  assert.equal(doc.querySelector(".story-link").textContent, "Fresh final edition");
+  assert.equal(doc.querySelector("#refresh").disabled, false);
+});
+
+test("out-of-order polls and pre-mutation responses cannot replace newer snapshots", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const releaseStatus = h.deferNext("status");
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  doc.querySelector('.lead button[aria-label="Not interested"]').click();
+  await settle();
+  assert.equal(doc.querySelector(".story-link").textContent, "Story 2");
+  releaseStatus();
+  await settle();
+  assert.equal(doc.querySelector(".story-link").textContent, "Story 2");
+  const releaseOlder = h.deferNext("status");
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  h.update(snapshot([story("latest", "Latest edition")]));
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  releaseOlder();
+  await settle();
+  assert.equal(doc.querySelector(".story-link").textContent, "Latest edition");
 });

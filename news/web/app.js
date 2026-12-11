@@ -24,6 +24,9 @@ export function mount(root = document, options = {}) {
   const notices = $("#notices", root);
   let editionSignature = null;
   let refreshGeneration = 0;
+  let snapshotRequest = 0;
+  let snapshotFloor = 0;
+  let appliedSnapshot = 0;
   const view = root.defaultView || globalThis;
   const Observer = view.IntersectionObserver;
   let areaVisible = !Observer;
@@ -159,25 +162,41 @@ export function mount(root = document, options = {}) {
   }
 
   async function call(op, body = {}) {
-    const response = await request(`${API}${op}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-News": "1" },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json().catch(() => null);
-    if (!result?.ok) {
-      const error = new Error(
-        result?.message || `News service unavailable (${response.status})`,
-      );
-      error.code = result?.code || "UNAVAILABLE";
+    const replacesSnapshot = !["source-preview", "visit", "exposure"].includes(op);
+    const generation = refreshGeneration;
+    const requestId = replacesSnapshot ? ++snapshotRequest : 0;
+    if (replacesSnapshot && op !== "status") snapshotFloor = requestId;
+    const fresh = () =>
+      !state.stopped &&
+      generation === refreshGeneration &&
+      requestId >= snapshotFloor &&
+      requestId >= appliedSnapshot;
+    try {
+      const response = await request(`${API}${op}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-News": "1" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => null);
+      if (!result?.ok) {
+        const error = new Error(
+          result?.message || `News service unavailable (${response.status})`,
+        );
+        error.code = result?.code || "UNAVAILABLE";
+        throw error;
+      }
+      if (replacesSnapshot && fresh()) {
+        appliedSnapshot = requestId;
+        state.snapshot = result.value;
+        state.editionFailed = false;
+        state.connected = true;
+      }
+      return result.value;
+    } catch (error) {
+      error.obsolete = replacesSnapshot && !fresh();
+      if (replacesSnapshot && !error.obsolete) appliedSnapshot = requestId;
       throw error;
     }
-    if (!["source-preview", "visit", "exposure"].includes(op)) {
-      state.snapshot = result.value;
-      state.editionFailed = false;
-    }
-    state.connected = true;
-    return result.value;
   }
 
   function button(label, action, className = "") {
@@ -553,7 +572,7 @@ export function mount(root = document, options = {}) {
   async function refresh() {
     if (state.preparing || state.stopping || state.busy) return;
     state.preparing = true;
-    const generation = refreshGeneration;
+    const generation = ++refreshGeneration;
     notice("");
     render();
     try {
@@ -568,10 +587,12 @@ export function mount(root = document, options = {}) {
       await call("prepare", acknowledged ? { visitId: visit.id } : {});
       notice("Your edition is up to date.");
     } catch (error) {
-      handleError(error);
+      if (generation === refreshGeneration) handleError(error, true);
     } finally {
-      state.preparing = false;
-      render();
+      if (generation === refreshGeneration) {
+        state.preparing = false;
+        render();
+      }
     }
   }
 
@@ -579,12 +600,13 @@ export function mount(root = document, options = {}) {
     if (state.stopping) return;
     state.stopping = true;
     refreshGeneration++;
+    state.preparing = false;
     render();
     try {
       await call("stop", {});
       notice("Run stopped.");
     } catch (error) {
-      handleError(error);
+      handleError(error, true);
       notice("Could not stop the run. Retry Stop when the service is available.", true);
     } finally {
       state.stopping = false;
@@ -592,9 +614,14 @@ export function mount(root = document, options = {}) {
     }
   }
 
-  function handleError(error) {
-    state.editionFailed = true;
-    state.connected = error.code !== "UNAVAILABLE";
+  function handleError(error, recoverEdition = false) {
+    if (error.obsolete) return;
+    if (recoverEdition) {
+      refreshGeneration++;
+      state.preparing = false;
+      state.editionFailed = true;
+      state.connected = error.code !== "UNAVAILABLE";
+    }
     if (error.code === "CONFLICT") {
       $("#draft-error", root).textContent =
         "Preferences changed elsewhere. Your draft is preserved. Close and reopen settings to load the latest version before saving again.";
@@ -721,8 +748,8 @@ export function mount(root = document, options = {}) {
       await call("status", {});
       render();
     } catch (error) {
-      state.connected = false;
-      render();
+      if (error.obsolete) return;
+      handleError(error, true);
       notice("News is disconnected. Reconnect to restore your edition.", true);
     }
   }
@@ -734,9 +761,8 @@ export function mount(root = document, options = {}) {
         await call("status", {});
         render();
         queueExposure();
-      } catch {
-        state.connected = false;
-        render();
+      } catch (error) {
+        handleError(error, true);
       }
     }
   }
@@ -790,6 +816,8 @@ export function mount(root = document, options = {}) {
     openSettings,
     destroy() {
       state.stopped = true;
+      refreshGeneration++;
+      state.preparing = false;
       sourceEditor.destroy();
       areaObserver?.disconnect();
       cardObserver?.disconnect();
