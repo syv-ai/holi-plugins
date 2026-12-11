@@ -148,7 +148,7 @@ export function mount(root = document, options = {}) {
     actions.className = "story-actions";
     const dismiss = button("", () => feedback(story, "not-interested"), "icon-button");
     dismiss.setAttribute("aria-label", "Not interested");
-    dismiss.title = "Not interested";
+    dismiss.setAttribute("aria-description", "Not interested: hide this story.");
     dismiss.append(createIcon(root, "dismiss"));
     dismiss.disabled = state.busy;
     actions.append(dismiss);
@@ -162,7 +162,10 @@ export function mount(root = document, options = {}) {
         Boolean(state.snapshot.feedback.lessLike?.some((item) => item.id === story.id)),
       ),
     );
-    less.title = "I like this, but show less similar content. Click again to undo.";
+    less.setAttribute(
+      "aria-description",
+      "I like this, but show less similar content. Click again to undo.",
+    );
     actions.append(less);
     card.append(actions);
     return card;
@@ -195,6 +198,13 @@ export function mount(root = document, options = {}) {
 
   function render() {
     const snapshot = state.snapshot;
+    const refreshing =
+      state.preparing ||
+      state.stopping ||
+      ["starting", "running"].includes(snapshot?.run?.state);
+    const refreshControl = $("#refresh", root);
+    if (refreshControl.getAttribute("aria-busy") !== String(refreshing))
+      refreshControl.setAttribute("aria-busy", String(refreshing));
     for (const [selector, property, value] of [
       ["#refresh", "disabled", state.busy || state.preparing || state.stopping],
       ["#stop", "hidden", !snapshot?.run?.canStop],
@@ -509,7 +519,7 @@ export function mount(root = document, options = {}) {
     if (state.connected) return;
     load();
   }
-  for (const id of ["refresh", "settings"]) {
+  for (const id of ["refresh", "stop", "settings"]) {
     const control = $("#" + id, root);
     control.replaceChildren(createIcon(root, id));
     control.title = control.getAttribute("aria-label");

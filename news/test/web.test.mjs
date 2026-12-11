@@ -135,6 +135,7 @@ test("edition chrome uses named icons without promotional copy or story counts",
   const doc = h.dom.window.document;
   for (const [id, name] of [
     ["refresh", "Refresh edition"],
+    ["stop", "Stop refresh"],
     ["settings", "Sources & settings"],
   ]) {
     const control = doc.getElementById(id);
@@ -309,6 +310,41 @@ test("collection can be stopped while prepare is pending without a relaunch", as
   h.dom.window.dispatchEvent(new h.dom.window.Event("online"));
   await settle();
   assert.equal(h.calls.filter((call) => call.url === "/api/prepare").length, 1);
+});
+
+test("refresh activity follows collection and curation without spinning for unresolved ownership", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const refresh = doc.querySelector("#refresh");
+  assert.equal(refresh.getAttribute("aria-busy"), "false");
+  h.deferPrepare();
+  refresh.click();
+  assert.equal(refresh.getAttribute("aria-busy"), "true");
+  await settle();
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  doc.querySelector("#stop").click();
+  await settle();
+  assert.equal(refresh.getAttribute("aria-busy"), "false");
+  for (const [state, busy] of [
+    ["starting", true],
+    ["running", true],
+    ["failed", false],
+    ["unknown", false],
+  ]) {
+    const value = snapshot();
+    value.run = { state, canStop: true };
+    h.update(value);
+    doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+    await settle();
+    assert.equal(refresh.getAttribute("aria-busy"), String(busy));
+    assert.equal(doc.querySelector("#stop").hidden, false);
+  }
+  h.update(snapshot());
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(refresh.getAttribute("aria-busy"), "false");
 });
 
 test("unknown and failed owned runs expose their error and retry Stop", async (t) => {

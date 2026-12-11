@@ -85,6 +85,9 @@ button:disabled {
   height: 40px;
   padding: 8px;
 }
+.icon-button[hidden] {
+  display: none;
+}
 .icon-button svg {
   width: 20px;
   height: 20px;
@@ -93,6 +96,18 @@ button:disabled {
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+#refresh[aria-busy="true"] svg {
+  animation: refresh-spin 1s linear infinite;
+}
+#stop svg {
+  fill: var(--error);
+  stroke: none;
+}
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .toolbar #connection {
   color: var(--muted);
@@ -271,6 +286,26 @@ button:disabled {
 }
 .story-actions button:hover {
   color: var(--ink);
+}
+.story-actions [aria-description] {
+  position: relative;
+}
+.story-actions [aria-description]:is(:hover, :focus-visible)::after {
+  content: attr(aria-description);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  width: max-content;
+  max-width: 240px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  pointer-events: none;
 }
 .rest {
   display: grid;
