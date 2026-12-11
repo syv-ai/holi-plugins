@@ -73,3 +73,31 @@ test("duplicates and dismissed IDs cannot consume a finite slot", () => {
     ["a", "b"],
   );
 });
+
+test("fallback uses nonfuture publication evidence before first observation and softly favors unseen peers", () => {
+  const articles = [
+    {
+      ...story("old", "A", "", "2026-12-09T08:00:00Z"),
+      discoveredAt: "2026-12-11T12:00:00Z",
+    },
+    {
+      ...story("current", "A", "", "2026-12-11T08:00:00Z"),
+      discoveredAt: "2026-12-10T12:00:00Z",
+    },
+    {
+      ...story("future", "A", "", "2027-01-01T08:00:00Z"),
+      discoveredAt: "2026-12-10T12:00:00Z",
+    },
+    {
+      ...story("unseen", "A", "", "2026-12-11T08:00:00Z"),
+      discoveredAt: "2026-12-11T12:00:00Z",
+    },
+  ];
+  assert.deepEqual(
+    selectEdition(articles, { editionSize: 4 }, [], {
+      at: "2026-12-11T12:00:00Z",
+      exposures: [{ articleId: "current", at: "2026-12-11T10:00:00Z" }],
+    }).map((item) => item.id),
+    ["unseen", "current", "future", "old"],
+  );
+});

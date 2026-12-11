@@ -444,6 +444,10 @@ test("exposures age out while visit retry history retains the latest thirty-two 
     { visitId: first, editionKey: published.editionKey, articleIds: ["story"] },
     time(h.base, -73),
   );
+  assert.deepEqual(
+    (await h.store.readVisitContext(first, { at: time(h.base, -72) })).exposures,
+    [{ articleId: "story", at: time(h.base, -73) }],
+  );
   assert.deepEqual((await h.store.readVisitContext(first)).exposures, []);
   const visits = Array.from({ length: 33 }, () => randomUUID());
   for (let i = 0; i < visits.length; i++)

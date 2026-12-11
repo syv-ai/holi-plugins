@@ -499,8 +499,9 @@ export function createStore(vault) {
           return { visitId, previousVisitAt };
         }),
       ),
-    readVisitContext: (visitId) =>
+    readVisitContext: (visitId, { at = new Date().toISOString() } = {}) =>
       withDirectory(async (directory) => {
+        if (!iso(at)) throw fail("INVALID", "Invalid context time");
         const value = await loadVisits(directory);
         const visit =
           visitId === undefined
@@ -509,7 +510,7 @@ export function createStore(vault) {
         if (visitId !== undefined && !visit) throw fail("INVALID", "Unknown visit");
         return {
           previousVisitAt: visit?.previousVisitAt ?? null,
-          exposures: recentExposures(value.exposures, new Date().toISOString()),
+          exposures: recentExposures(value.exposures, at),
         };
       }),
     recordExposure: (

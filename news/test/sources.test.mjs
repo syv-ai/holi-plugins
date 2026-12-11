@@ -283,10 +283,26 @@ test("caps configured sources, concurrent requests, and feed candidates", async 
         "</rss>",
     );
   });
-  const result = await reader.collect(Array.from({ length: 30 }, () => source));
-  assert.ok(requested <= 20);
+  const configured = Array.from({ length: 30 }, (_, index) => ({
+    ...source,
+    id: `source-${index}`,
+    label: `Source ${index}`,
+  }));
+  const result = await reader.collect(configured);
+  assert.equal(requested, 20);
   assert.ok(peak <= 3);
-  assert.equal(result.articles.length, 120);
+  assert.equal(result.articles.length, 2400);
+  for (const owner of configured.slice(0, 20))
+    assert.equal(
+      result.articles.filter((article) => article.sourceId === owner.id).length,
+      120,
+    );
+  assert.deepEqual(
+    result.articles
+      .filter((_, index) => index % 120 === 0)
+      .map((article) => article.sourceId),
+    configured.slice(0, 20).map((owner) => owner.id),
+  );
 });
 
 test("reads at most twenty configured sources even when feeds have no candidates", async () => {
@@ -354,4 +370,43 @@ test("preserves ordered RSS media-group thumbnails and Atom image enclosures, no
       "https://news.example/second.jpg",
     ]);
   }
+});
+
+test("slow configured sources keep their position and shared stories retain each owner", async () => {
+  let release;
+  const ready = new Promise((resolve) => {
+    release = resolve;
+  });
+  const finished = [];
+  const reader = readerFor(async (url) => {
+    if (url.pathname === "/slow") await ready;
+    const stream = response(
+      "<rss><item><title>A shared story</title><link>https://articles.example/shared</link></item></rss>",
+    );
+    stream.on("end", () => {
+      finished.push(url.pathname);
+      if (url.pathname === "/fast") setImmediate(release);
+    });
+    return stream;
+  });
+  const configured = [
+    {
+      ...source,
+      id: "67636c3d-52d1-4eb6-995a-aa573061da62",
+      url: "https://news.example/slow",
+    },
+    {
+      ...source,
+      id: "ee66a925-8851-4a14-8d75-f82ca9cde557",
+      url: "https://news.example/fast",
+    },
+  ];
+  const result = await reader.collect(configured);
+  assert.deepEqual(finished, ["/fast", "/slow"]);
+  assert.deepEqual(
+    result.articles.map((item) => item.sourceId),
+    configured.map((owner) => owner.id),
+  );
+  assert.equal(result.articles[0].id, result.articles[1].id);
+  assert.deepEqual(result.warnings, []);
 });

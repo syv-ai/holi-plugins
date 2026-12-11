@@ -61,14 +61,16 @@ lets the agent choose the publisher. Feed contents are read as published, not
 continuously filtered by the prompt. Saved rules run without an agent on refresh.
 
 Source HTML is bounded to 10 MiB per response, feeds to 1 MiB, and the shared download
-budget to 20 MiB. Oversized sources report the download limit rather than invalid rules.
-Listings fetch one page, not linked pages or subsequent pagination. Only server-rendered
-HTML is supported: no JavaScript execution, authentication or paywall bypass. Invalid or
-empty selections show errors instead of looking like a successful empty refresh. New
-listing URLs receive a durable first-seen time and rise ahead of already observed items;
-undated items say **First seen**, not an invented publication date. The initial scan is
-the baseline, and older readable items can remain in finite editions. Observation
-history is bounded to the most recent 5,000 identities, not an unlimited archive.
+budget to 20 MiB. Collection considers every configured source (at most 20), with three
+workers and at most 120 candidates per source, subject to the shared time/download
+budgets. Results retain configured source order, not fastest-response priority.
+Oversized sources report the download limit rather than invalid rules. Listings fetch
+one page, not linked pages or subsequent pagination. Only server-rendered HTML is
+supported: no JavaScript execution, authentication or paywall bypass. Invalid or empty
+selections show errors instead of looking like a successful empty refresh. All collected
+stories receive a durable first-observed time. Undated items say **First seen**, not an
+invented publication or event date. Observation history is bounded to 5,000 identities,
+not an unlimited archive.
 
 See [the listing setup decision](docs/adr/0003-preview-configured-source-listings.md)
 and [the discovery decision](docs/adr/0005-discover-and-verify-source-requests.md).
@@ -87,8 +89,9 @@ The editable files are:
   `title` and `link` XPath strings and optional `description`, `date` and `image`
   expressions (up to 1,000 characters each). Edition size defaults to 20 and accepts
   positive whole numbers; existing saved counts are preserved. It is a target: actual
-  editions cannot exceed available eligible items or the bounded 120-candidate
-  collection. Topics and their old filters are retired; legacy fields are ignored.
+  editions cannot exceed available eligible items or 120 selected stories, even when the
+  saved target is larger. Topics and their old filters are retired; legacy fields are
+  ignored.
 - `feedback.local.json`: `{"dismissedArticleIds":[]}` with optional `lessLike` examples
   (`id`, `title`, `source`). **Too much of this** means interested, but less often.
   Click its icon again to undo; it never dismisses a story or caps a topic or source.
@@ -100,25 +103,69 @@ conflict protection. On a conflict, your draft stays visible; close and reopen s
 to load the latest saved version before saving again. Invalid JSON or schema blocks
 saves and preparation, retains the process's last-valid preferences/feedback, and leaves
 a valid edition readable. Repair the file and reload. Do not manually edit edition,
-attempt, listing observation, or input/result artifacts. Agent-created result files must
-also have `0600` permissions; unsafe files are rejected rather than trusted.
+attempt, pool, visit/exposure, legacy listing observation, or input/result artifacts.
+Agent-created result files must also have `0600` permissions; unsafe files are rejected
+rather than trusted. Invalid pool or visit state blocks affected operations without
+rewriting that state or discarding a readable saved edition.
 
-News refreshes on request and may prepare once per local day while its server is
-running. It is not always-on: Holi controls the sidebar server's lifetime, and there is
-no independent daemon or hosted scheduler when that process is stopped.
+While Holi keeps the News server open, it collects immediately on startup and schedules
+the next collection 30 minutes after each cycle finishes, including failed cycles.
+Collection stores a rolling 72-hour candidate pool: at most 1,000 records and 4 MiB of
+article/source records, shared fairly across sources and daily age bands. Valid,
+nonfuture publication time determines age; otherwise first observation does. A later
+scan does not renew first observation. Items can remain eligible after disappearing from
+a feed. Pool metadata and bounded observation history have a separate file budget.
+Changing a source URL, type or extraction rules cannot inherit its old candidates;
+renaming it or editing its selection request preserves ownership.
+
+Background collection never launches curation or replaces an existing edition, even on a
+new day or when feedback hides every story. It may create a source-only edition if none
+is saved. **Refresh** explicitly assembles a new finite edition from the entire eligible
+retained pool and, with approval, requests curation. Concurrent collection is shared,
+and network fetching does not block settings edits. Empty or failed collection retains
+valid older candidates; if none are eligible, Refresh keeps the previous edition and
+date rather than making it look new.
+
+Pool, editions, visits and owned agent attempts survive restart. Startup resumes
+collection and reconciles an owned attempt without duplicate launches or reissuing an
+already published edition. Stop cancels and joins an active collection; closing cancels
+collection but preserves owned agents for recovery. Unknown launch or stop receipts
+block replacement agents until ownership/termination can be confirmed. Holi controls the
+sidebar server's lifetime: nothing collects while that process is stopped, there is no
+daemon, and reopening cannot reconstruct stories that appeared and disappeared while
+News was closed.
 
 ## Editorial selection
 
-With agent approval, curation ranks collected items by importance, relevance to the
-source requests, novelty and recency. The first chosen item is the large lead story.
-Publication, reopening and live feedback preserve that order while filtering dismissed
-or otherwise ineligible stories. Without the agent, fallback editions keep
-source-balanced recent-first selection.
+With agent approval, curation ranks the entire retained eligible pool by importance,
+relevance to source requests, novelty and recency. It focuses on developments yesterday
+or since the **previous visible visit**, not merely stories newly fetched this visit. A
+major two-day-old development can lead ahead of trivial new items. Publication, first
+observation and previous exposure are separate evidence; first seen does not prove an
+event just happened. The first chosen item is the large lead story.
+
+Visible visits have retry-safe IDs and freeze the preceding visit's start. Only visible,
+rendered stories are acknowledged as exposed, which is not proof of reading. Status
+polls, snapshots and picture requests do not advance visits. Exposure is a soft repeat
+penalty, not dismissal: important ongoing stories remain eligible. The latest 32 visit
+starts and at most 5,000 exposures are retained; exposure context expires after 72
+hours.
+
+Publication, reopening and live feedback preserve saved order in both modes, filtering
+only; they do not rotate sources or backfill holes. Source-only fallback is assembled
+once using source-balanced recent-first selection, preferring unexposed peers of
+comparable age. An older pending curation cannot overwrite a newer explicit refresh.
+Unchanged same-day evidence and context do not launch the same retired curation again.
 
 Curation cannot invent article text. Available excerpts must remain verbatim; title-only
 items may have an empty excerpt rather than becoming impossible to select. It does not
-browse for missing context or promise independent fact-checking. See the
-[editorial curation decision](docs/adr/0006-ground-and-preserve-editorial-curation.md).
+browse for missing context or promise independent fact-checking. Curation freezes the
+complete eligible pool in a private version-2 manifest and immutable, hash-bound input
+chunks (at most 64, each at most 256 KiB); it does not clip excerpts or omit candidates
+to fit one file. Completion and restart validate every chunk before trusting output.
+Legacy version-1 attempts remain recoverable without rewriting their artifacts. See the
+[editorial curation decision](docs/adr/0006-ground-and-preserve-editorial-curation.md)
+and [rolling-pool decision](docs/adr/0009-retain-a-pool-and-freeze-visible-editions.md).
 
 ## Pictures and reading
 

@@ -199,8 +199,8 @@ export function createSourceReader({
   }
 
   async function collect(sources, { signal } = {}) {
-    const articles = [];
-    const warnings = [];
+    const results = [];
+    const issues = [];
     const deadline = now() + TOTAL_MS;
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -213,19 +213,20 @@ export function createSourceReader({
     const workers = Array.from(
       { length: Math.min(CONCURRENCY, queue.length) },
       async () => {
-        while (next < queue.length && articles.length < MAX_CANDIDATES) {
+        while (next < queue.length) {
           if (
             controller.signal.aborted ||
             now() >= deadline ||
             state.bytes >= MAX_TOTAL
           )
             return;
-          const source = queue[next++];
+          const index = next++;
+          const source = queue[index];
           try {
             const found = await collectOne(source, controller.signal, deadline, state);
-            articles.push(...found.slice(0, MAX_CANDIDATES - articles.length));
+            results[index] = dedupe(found).slice(0, MAX_CANDIDATES);
           } catch (error) {
-            warnings.push(`${safeLabel(source?.label)}: ${safeMessage(error)}`);
+            issues[index] = `${safeLabel(source?.label)}: ${safeMessage(error)}`;
           }
         }
       },
@@ -236,7 +237,7 @@ export function createSourceReader({
       clearTimeout(totalTimer);
       signal?.removeEventListener("abort", cancel);
     }
-    return { articles: dedupe(articles).slice(0, MAX_CANDIDATES), warnings };
+    return { articles: results.flat(), warnings: issues.filter(Boolean) };
   }
 
   async function collectOne(source, signal, deadline, state) {

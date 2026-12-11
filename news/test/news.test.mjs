@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -33,6 +33,20 @@ const article = (id, source = sourceA, publishedAt = "2026-12-10T09:00:00.000Z")
   publishedAt,
   excerpt: `Reported facts about ${id}. More source detail follows.`,
 });
+
+async function readInput(store, id) {
+  const input = await store.readArtifact("input", id);
+  if (input.version === 2) {
+    const chunks = await Promise.all(
+      input.chunks.map((chunk) => store.readArtifact("input", chunk.id)),
+    );
+    Object.defineProperty(input, "articles", {
+      value: chunks.flatMap((chunk) => chunk.articles),
+      enumerable: false,
+    });
+  }
+  return input;
+}
 
 async function fixture(
   t,
@@ -129,12 +143,15 @@ async function fixture(
     setCollect(fn) {
       collect = fn;
     },
+    setClock(value) {
+      clock = new Date(value);
+    },
     tomorrow() {
       clock = new Date(2026, 11, 11, 12);
     },
     async result(change = (value) => value) {
       const { attempt } = await store.read();
-      const input = await store.readArtifact("input", attempt.id);
+      const input = await readInput(store, attempt.id);
       const result = change(
         {
           version: 1,
@@ -188,7 +205,7 @@ test("legacy topics do not filter stories or reach the agent", async (t) => {
   );
   assert.ok(state.edition.stories.every((story) => !Object.hasOwn(story, "topic")));
   const { attempt } = await f.store.read();
-  const input = await f.store.readArtifact("input", attempt.id);
+  const input = await readInput(f.store, attempt.id);
   assert.equal(Object.hasOwn(input.preferences, "topics"), false);
   assert.ok(input.articles.every((story) => !Object.hasOwn(story, "topic")));
 });
@@ -279,7 +296,7 @@ test("ordinary file writes can publish agent output without weakening private pe
   const f = await fixture(t);
   await f.news.prepare();
   const { attempt } = await f.store.read();
-  const input = await f.store.readArtifact("input", attempt.id);
+  const input = await readInput(f.store, attempt.id);
   const result = {
     version: 1,
     attemptId: attempt.id,
@@ -324,9 +341,20 @@ test("fallback precedes curation, exact artifact prompt produces grounded comple
   assert.equal(state.run, null);
   assert.equal(state.edition.stories[0].url, input.articles[0].url);
   assert.equal(state.edition.stories[0].excerpt, result.stories[0].excerpt);
-  await f.news.prepare();
+  const retiredAttempt = (await f.store.read()).attempt;
+  f.setClock(new Date(2026, 11, 10, 13));
+  const collected = await f.news.collect();
+  assert.deepEqual(collected.edition, state.edition);
+  assert.deepEqual((await f.store.read()).attempt, retiredAttempt);
+  const unchanged = await f.news.prepare();
   assert.equal(f.starts, 1);
-  assert.equal((await f.news.snapshot()).edition.mode, "agent");
+  assert.deepEqual(unchanged.edition, state.edition);
+  f.setCollect(async () => ({
+    articles: [{ ...article("a"), title: "A significant update" }],
+    warnings: [],
+  }));
+  await f.news.prepare();
+  assert.equal(f.starts, 2);
 });
 
 test("invalid completed artifacts retain fallback, warn, and retire rather than becoming stuck", async (t) => {
@@ -389,10 +417,11 @@ test("candidate input tampering invalidates even a self-consistent forged result
   const f = await fixture(t);
   await f.news.prepare();
   const { input, attempt } = await f.result();
-  input.articles[0].url = "https://forged.example/";
+  const chunk = await f.store.readArtifact("input", input.chunks[0].id);
+  chunk.articles[0].url = "https://forged.example/";
   await writeFile(
-    path.join(f.vault, f.store.artifactPath("input", attempt.id)),
-    JSON.stringify(input),
+    path.join(f.vault, f.store.artifactPath("input", input.chunks[0].id)),
+    JSON.stringify(chunk),
   );
   await f.store.writeArtifact("result", attempt.id, {
     version: 1,
@@ -516,12 +545,15 @@ test("changing a source URL during collection cannot publish old-source material
   });
   release.resolve();
   const state = await preparation;
-  assert.equal(state.edition.day, "2026-12-10");
+  assert.equal(state.edition.day, "2026-12-11");
   assert.equal(
     state.edition.stories.some((item) => item.id === "old-source"),
     false,
   );
-  assert.ok(state.warnings.length);
+  assert.deepEqual(
+    state.edition.stories.map((item) => item.id),
+    ["b"],
+  );
 });
 
 test("soft moderation keeps stories and survives dismissal reset with revision checks", async (t) => {
@@ -594,7 +626,7 @@ test("moderation examples reach future curation without hiding stories and can b
   const reopened = f.reopen();
   await reopened.prepare();
   const { attempt } = await f.store.read();
-  const input = await f.store.readArtifact("input", attempt.id);
+  const input = await readInput(f.store, attempt.id);
   assert.deepEqual(input.feedback.lessLike, saved.feedback.lessLike);
   await f.result((result) => ({
     ...result,
@@ -614,7 +646,7 @@ test("moderation examples reach future curation without hiding stories and can b
   assert.equal(undone.edition.stories.length, 2);
 });
 
-test("empty or failed collection preserves the previous real edition day and never launches", async (t) => {
+test("explicit refresh reuses retained candidates when latest collection fails", async (t) => {
   const f = await fixture(t, { available: false });
   await f.news.prepare();
   f.tomorrow();
@@ -622,7 +654,7 @@ test("empty or failed collection preserves the previous real edition day and nev
     throw Error("All sources failed");
   });
   const state = await f.news.prepare();
-  assert.equal(state.edition.day, "2026-12-10");
+  assert.equal(state.edition.day, "2026-12-11");
   assert.equal(state.edition.stories.length, 2);
   assert.ok(state.warnings.length);
   assert.equal(f.starts, 0);
@@ -643,26 +675,61 @@ test("concurrent explicit preparation does not duplicate collection or launch; s
   const preparation = f.news.prepare();
   const signal = await entered.promise;
   await assert.rejects(f.news.prepare(), { code: "BUSY" });
-  await f.news.stop();
+  const stopped = f.news.stop();
   assert.equal(signal.aborted, true);
   release.resolve();
+  await stopped;
   await assert.rejects(preparation, { code: "UNAVAILABLE" });
   assert.equal(f.starts, 0);
 });
 
 test("bounded candidate input handles large UTF-8 collections without embedding content in prompt", async (t) => {
-  const articles = Array.from({ length: 120 }, (_, index) => ({
+  const imageUrls = ["https://a.example/first.png", "https://a.example/second.png"];
+  const articles = Array.from({ length: 360 }, (_, index) => ({
     ...article(`a-${index}`),
     excerpt: "界".repeat(3000),
+    imageUrl: imageUrls[0],
+    imageUrls,
   }));
-  const f = await fixture(t, { articles });
+  const f = await fixture(t, { articles: articles.slice(0, 120) });
+  await f.news.collect();
+  f.setCollect(async () => ({ articles: articles.slice(120, 240), warnings: [] }));
+  await f.news.collect();
+  f.setCollect(async () => ({ articles: articles.slice(240), warnings: [] }));
   await f.news.prepare();
   const { attempt } = await f.store.read();
-  const input = await f.store.readArtifact("input", attempt.id);
+  const input = await readInput(f.store, attempt.id);
   assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 262144);
-  assert.ok(input.articles.length > 0 && input.articles.length < articles.length);
+  assert.equal(input.articles.length, articles.length);
+  assert.ok(input.articles.every((item) => item.excerpt === "界".repeat(3000)));
   assert.ok(f.runs[0].prompt.length <= 100000);
   assert.equal(f.runs[0].prompt.includes("界"), false);
+  for (const binding of input.chunks) {
+    const chunk = await f.store.readArtifact("input", binding.id);
+    assert.ok(Buffer.byteLength(JSON.stringify(chunk)) <= 262144);
+    assert.equal(chunk.articles.length, binding.count);
+    assert.equal(
+      createHash("sha256").update(JSON.stringify(chunk)).digest("hex"),
+      binding.hash,
+    );
+  }
+  f.setCollect(async () => ({
+    articles: [{ ...articles[359], excerpt: "Later changed evidence" }],
+    warnings: [],
+  }));
+  await f.news.collect();
+  const frozen = await readInput(f.store, attempt.id);
+  assert.deepEqual(frozen.articles, input.articles);
+  await f.result((result) => ({
+    ...result,
+    stories: [{ articleId: articles[359].id, excerpt: "界".repeat(100) }],
+  }));
+  await f.news.close();
+  const recovered = await f.reopen().snapshot();
+  assert.equal(recovered.edition.mode, "agent");
+  assert.equal(recovered.edition.stories[0].id, articles[359].id);
+  assert.equal(recovered.edition.stories[0].excerpt, "界".repeat(100));
+  assert.deepEqual(recovered.edition.stories[0].imageUrls, imageUrls);
 });
 
 test("stop racing the initial preparation reservation prevents any later launch", async (t) => {
@@ -783,7 +850,10 @@ test("revoked route after reopen preserves ownership while fresh collection and 
   f.setAvailable(false);
   f.runs.pop();
   f.tomorrow();
-  f.setCollect(async () => ({ articles: [article("fresh")], warnings: [] }));
+  f.setCollect(async () => ({
+    articles: [article("fresh", sourceA, "2026-12-11T09:00:00.000Z")],
+    warnings: [],
+  }));
   const reopened = f.reopen();
   const unknown = await reopened.snapshot();
   assert.equal(unknown.run.state, "unknown");
@@ -913,8 +983,15 @@ test("unambiguous legacy candidates remain usable but ambiguous labels cannot es
   });
   f.tomorrow();
   const state = await f.news.prepare();
-  assert.equal(state.edition.day, "2026-12-10");
-  assert.ok(state.warnings.length);
+  assert.equal(state.edition.day, "2026-12-11");
+  assert.deepEqual(
+    state.edition.stories.map((item) => item.id),
+    ["legacy"],
+  );
+  assert.equal(
+    (await f.store.readPool({ at: "2026-12-11T12:00:00.000Z" })).observations.length,
+    1,
+  );
 });
 
 test("a failed stop receipt retains ownership and a usable Stop action across source refresh", async (t) => {
@@ -952,4 +1029,309 @@ test("image alternatives survive candidate artifacts, publication and reopening"
     (await f.reopen().snapshot()).edition.stories[0].imageUrls,
     imageUrls,
   );
+});
+
+test("background collection retains edition identity and never launches curation", async (t) => {
+  const f = await fixture(t);
+  const first = await f.news.collect();
+  assert.equal(f.starts, 0);
+  f.tomorrow();
+  f.setCollect(async () => ({
+    articles: [article("new", sourceA, "2026-12-11T09:00:00.000Z")],
+    warnings: [],
+  }));
+  const next = await f.news.collect();
+  assert.deepEqual(next.edition, first.edition);
+  assert.equal(f.starts, 0);
+  assert.ok(
+    (await f.store.readPool({ at: "2026-12-11T12:00:00.000Z" })).articles.some(
+      (item) => item.id === "new",
+    ),
+  );
+});
+
+test("explicit refresh can curate an important retained story after more than 120 newer arrivals", async (t) => {
+  const f = await fixture(t, {
+    articles: [article("important", sourceA, "2026-12-09T09:00:00.000Z")],
+  });
+  await f.news.collect();
+  f.tomorrow();
+  for (const batch of ["first", "second"]) {
+    f.setCollect(async () => ({
+      articles: Array.from({ length: 100 }, (_, i) =>
+        article(`${batch}-${i}`, sourceA, "2026-12-11T10:00:00.000Z"),
+      ),
+      warnings: [],
+    }));
+    if (batch === "first") await f.news.collect();
+    else await f.news.prepare();
+  }
+  await f.result((result, input) => ({
+    ...result,
+    stories: [
+      {
+        articleId: "important",
+        excerpt: input.articles.find((item) => item.id === "important").excerpt,
+      },
+    ],
+  }));
+  const published = await f.news.snapshot();
+  assert.equal(published.edition.stories[0].id, "important");
+  await f.news.close();
+  const reopened = f.reopen();
+  assert.deepEqual((await reopened.snapshot()).edition, published.edition);
+  const moderated = await reopened.feedback({
+    revision: published.preferences.revision,
+    articleId: "important",
+    action: "less-like",
+  });
+  assert.deepEqual(moderated.edition, published.edition);
+});
+
+test("visible visits retry idempotently and curation freezes only relevant exposure context", async (t) => {
+  const f = await fixture(t);
+  const firstId = randomUUID(),
+    nextId = randomUUID();
+  const first = await f.news.visit({ visitId: firstId });
+  assert.deepEqual(first, { visitId: firstId, previousVisitAt: null });
+  const initial = await f.news.collect();
+  assert.deepEqual(
+    await f.news.expose({
+      visitId: firstId,
+      editionKey: initial.edition.key,
+      articleIds: ["a"],
+    }),
+    { ok: true },
+  );
+  f.tomorrow();
+  const second = await f.news.visit({ visitId: nextId });
+  assert.equal(second.previousVisitAt, new Date(2026, 11, 10, 12).toISOString());
+  assert.deepEqual(await f.news.visit({ visitId: nextId }), second);
+  await f.news.prepare({ visitId: nextId });
+  const { attempt } = await f.store.read();
+  const input = await readInput(f.store, attempt.id);
+  assert.equal(input.previousVisitAt, second.previousVisitAt);
+  assert.equal(input.asOf, new Date(2026, 11, 11, 12).toISOString());
+  assert.equal(input.yesterdayStart, new Date(2026, 11, 10).toISOString());
+  assert.equal(
+    input.articles.find((item) => item.id === "a").previousExposureAt,
+    new Date(2026, 11, 10, 12).toISOString(),
+  );
+  assert.equal(
+    Object.hasOwn(
+      input.articles.find((item) => item.id === "b"),
+      "previousExposureAt",
+    ),
+    false,
+  );
+  assert.equal(Object.hasOwn(input, "exposures"), false);
+  await assert.rejects(
+    f.news.expose({
+      visitId: nextId,
+      editionKey: initial.edition.key,
+      articleIds: ["a"],
+    }),
+    { code: "CONFLICT" },
+  );
+  await assert.rejects(f.news.prepare({ visitId: randomUUID() }), { code: "INVALID" });
+});
+
+test("an earlier pending result cannot replace a newer explicit edition", async (t) => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  const firstAttempt = (await f.store.read()).attempt;
+  f.setCollect(async () => ({
+    articles: [article("new", sourceA, "2026-12-10T11:00:00.000Z")],
+    warnings: [],
+  }));
+  const refreshed = await f.news.prepare();
+  assert.equal(f.starts, 1);
+  await f.result();
+  const completed = await f.news.snapshot();
+  assert.deepEqual(completed.edition, refreshed.edition);
+  assert.equal((await f.store.read()).attempt.id, firstAttempt.id);
+  assert.equal(completed.run, null);
+});
+
+test("restart retires a publication without reissuing its edition identity", async (t) => {
+  const f = await fixture(t);
+  await f.news.prepare();
+  await f.result();
+  const published = await f.news.snapshot();
+  const saved = await f.store.read();
+  assert.equal(saved.edition.curationAttemptId, saved.attempt.id);
+  await f.store.writeAttempt({ ...saved.attempt, retired: false });
+  await f.news.close();
+  f.rejectList();
+  const recovered = await f.reopen().snapshot();
+  assert.deepEqual(recovered.edition, published.edition);
+  assert.equal(recovered.run, null);
+  assert.equal(f.starts, 1);
+});
+
+test("collection and explicit preparation share one in-flight fetch without blocking preference edits", async (t) => {
+  const f = await fixture(t);
+  const entered = deferred(),
+    release = deferred();
+  let collections = 0;
+  f.setCollect(async () => {
+    collections++;
+    entered.resolve();
+    await release.promise;
+    return { articles: [article("shared")], warnings: [] };
+  });
+  const collecting = f.news.collect();
+  await entered.promise;
+  const preparing = f.news.prepare();
+  await edit(f.news, (preferences) => {
+    preferences.sources[0].label = "Renamed";
+  });
+  release.resolve();
+  await collecting;
+  const prepared = await preparing;
+  assert.equal(collections, 1);
+  assert.equal(prepared.edition.stories[0].source, "Renamed");
+  assert.equal(f.starts, 1);
+});
+
+test("close joins a cancelled collection and rejects late material without publishing", async (t) => {
+  const f = await fixture(t);
+  const entered = deferred(),
+    release = deferred();
+  f.setCollect(async (_sources, { signal }) => {
+    entered.resolve(signal);
+    await release.promise;
+    return { articles: [article("late")], warnings: [] };
+  });
+  const collecting = f.news.collect();
+  const signal = await entered.promise;
+  const rejected = assert.rejects(collecting, { code: "UNAVAILABLE" });
+  const closing = f.news.close();
+  assert.equal(signal.aborted, true);
+  release.resolve();
+  await closing;
+  await rejected;
+  assert.equal((await f.store.read()).edition, null);
+  assert.equal(
+    (await f.store.readPool({ at: new Date(2026, 11, 10, 12).toISOString() })).articles
+      .length,
+    0,
+  );
+  assert.equal(f.starts, 0);
+});
+
+test("a hidden persisted edition is not replaced by background collection", async (t) => {
+  const f = await fixture(t, { available: false, articles: [article("a")] });
+  const first = await f.news.collect();
+  const hidden = await f.news.feedback({
+    revision: first.preferences.revision,
+    articleId: "a",
+    action: "not-interested",
+  });
+  assert.deepEqual(hidden.edition.stories, []);
+  f.setCollect(async () => ({ articles: [article("new")], warnings: [] }));
+  const collected = await f.news.collect();
+  assert.deepEqual(collected.edition, hidden.edition);
+});
+
+test("invalid pool data cannot overwrite an existing valid edition", async (t) => {
+  const f = await fixture(t, { available: false });
+  const before = await f.news.collect();
+  await writeFile(path.join(f.vault, ".holi/news/pool.local.json"), "{}");
+  await assert.rejects(f.news.prepare(), { code: "INVALID" });
+  assert.deepEqual((await f.news.snapshot()).edition, before.edition);
+});
+
+test("version one pending artifacts still recover without being rewritten", async (t) => {
+  const f = await fixture(t);
+  const id = randomUUID(),
+    day = "2026-12-10";
+  const input = {
+    version: 1,
+    attemptId: id,
+    day,
+    preferences: (await f.store.read()).preferences.value,
+    feedback: { dismissedArticleIds: [] },
+    articles: [article("legacy")],
+  };
+  const inputHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const attempt = {
+    id,
+    day,
+    inputHash,
+    inputRevision: (await f.store.read()).preferences.revision,
+    name: `news-${day}-${id}`,
+    launchState: "running",
+    runId: randomUUID(),
+    retired: false,
+  };
+  await f.store.writeArtifact("input", id, input);
+  await f.store.writeArtifact("result", id, {
+    version: 1,
+    attemptId: id,
+    day,
+    inputHash,
+    stories: [{ articleId: "legacy", excerpt: "Reported facts" }],
+  });
+  await f.store.writeAttempt(attempt);
+  f.runs.push({
+    record: { id: attempt.runId, name: attempt.name, state: "completed" },
+  });
+  const state = await f.news.snapshot();
+  assert.equal(state.edition.stories[0].id, "legacy");
+  assert.equal(state.edition.mode, "agent");
+  assert.deepEqual(await f.store.readArtifact("input", id), input);
+  assert.equal(f.starts, 0);
+});
+
+test("curation exposure context follows the supplied clock rather than wall time", async (t) => {
+  const f = await fixture(t, { articles: [article("a", sourceA, null)] });
+  f.setClock("2020-01-02T12:00:00.000Z");
+  const visitId = randomUUID();
+  await f.news.visit({ visitId });
+  const initial = await f.news.collect();
+  await f.news.expose({ visitId, editionKey: initial.edition.key, articleIds: ["a"] });
+  f.setClock("2020-01-03T12:00:00.000Z");
+  await f.news.prepare({ visitId });
+  const { attempt } = await f.store.read();
+  const input = await readInput(f.store, attempt.id);
+  assert.equal(input.articles[0].previousExposureAt, "2020-01-02T12:00:00.000Z");
+});
+
+test("recovery validates even unselected chunks before publishing a completed result", async (t) => {
+  const articles = Array.from({ length: 80 }, (_, i) => ({
+    ...article(`large-${i}`),
+    excerpt: "界".repeat(3000),
+  }));
+  const f = await fixture(t, { articles });
+  const fallback = await f.news.prepare();
+  const { input } = await f.result();
+  const last = input.chunks.at(-1);
+  const chunk = await f.store.readArtifact("input", last.id);
+  assert.equal(
+    chunk.articles.some((item) => item.id === input.articles[0].id),
+    false,
+  );
+  chunk.articles[0].excerpt = "Tampered evidence";
+  await writeFile(
+    path.join(f.vault, f.store.artifactPath("input", last.id)),
+    JSON.stringify(chunk),
+  );
+  await f.news.close();
+  const recovered = await f.reopen().snapshot();
+  assert.deepEqual(recovered.edition, fallback.edition);
+  assert.equal(recovered.run, null);
+  assert.ok(recovered.warnings.length);
+  assert.equal(f.starts, 1);
+});
+
+test("invalid visit state preserves the readable edition and original corrupt bytes", async (t) => {
+  const f = await fixture(t);
+  const fallback = await f.news.collect();
+  const filename = path.join(f.vault, ".holi/news/visits.local.json");
+  await writeFile(filename, "{");
+  await assert.rejects(f.news.prepare(), { code: "INVALID" });
+  assert.deepEqual((await f.news.snapshot()).edition, fallback.edition);
+  assert.equal(await readFile(filename, "utf8"), "{");
+  assert.equal(f.starts, 0);
 });
