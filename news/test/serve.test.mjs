@@ -415,3 +415,38 @@ test("reader failures remain bounded and do not reveal publisher or local diagno
   assert.equal(picture.status, 404);
   assert.doesNotMatch(picture.text, /secret/);
 });
+
+test("file-backed sidebar navigation can load the shell without opening cross-site API or media access", async (t) => {
+  const { port, effects } = await serve(t);
+  const headers = {
+    "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-dest": "iframe",
+  };
+  const shell = await call(port, {
+    path: "/",
+    method: "GET",
+    headers,
+    defaults: false,
+    body: "",
+  });
+  assert.equal(shell.status, 200);
+  assert.ok(shell.headers["content-type"].startsWith("text/html"));
+  assert.match(shell.headers["content-security-policy"], /frame-ancestors file:/);
+  for (const options of [
+    { path: "/api/status", method: "POST" },
+    { path: "/api/prepare", method: "POST" },
+    { path: "/media/story", method: "GET" },
+    { path: "/app.js", method: "GET" },
+    {
+      path: "/",
+      method: "GET",
+      headers: { ...headers, "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" },
+    },
+    { path: "/", method: "GET", headers: { ...headers, origin: "null" } },
+  ]) {
+    const response = await call(port, { headers, ...options });
+    assert.equal(response.status, 403);
+  }
+  assert.equal(effects.prepared, 0);
+});

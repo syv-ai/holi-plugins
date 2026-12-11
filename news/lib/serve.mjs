@@ -78,9 +78,17 @@ export function createNewsServer({
           return refuse(421, "Invalid host");
         if (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
           return refuse(403, "Invalid origin");
-        if (req.headers["sec-fetch-site"] === "cross-site" || req.method === "OPTIONS")
-          return refuse(403);
         const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+        const frameNavigation =
+          req.method === "GET" &&
+          pathname === "/" &&
+          req.headers["sec-fetch-mode"] === "navigate" &&
+          req.headers["sec-fetch-dest"] === "iframe";
+        if (
+          (req.headers["sec-fetch-site"] === "cross-site" && !frameNavigation) ||
+          req.method === "OPTIONS"
+        )
+          return refuse(403);
         const media = /^\/media\/([^/]+)$/.exec(pathname);
         if (media) {
           if (req.method !== "GET") return refuse(405);
