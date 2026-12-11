@@ -14,9 +14,19 @@
           >news<span>.</span></a
         >
         <div class="toolbar">
-          <button id="refresh" type="button">Refresh edition</button>
+          <button
+            id="refresh"
+            type="button"
+            class="icon-button"
+            aria-label="Refresh edition"
+          ></button>
           <button id="stop" type="button" hidden>Stop</button>
-          <button id="settings" type="button">Sources &amp; settings</button>
+          <button
+            id="settings"
+            type="button"
+            class="icon-button"
+            aria-label="Sources &amp; settings"
+          ></button>
         </div>
       </header>
       <section id="notices" aria-live="polite"></section>
@@ -24,13 +34,6 @@
         id="edition"
         aria-label="Daily news edition"
         aria-live="polite"
-      ></section>
-      <section
-        id="reader"
-        class="reader"
-        aria-label="Article reader"
-        tabindex="-1"
-        hidden
       ></section>
       <dialog id="settings-dialog" aria-labelledby="settings-title">
         <form id="preferences-form">
@@ -58,11 +61,6 @@
               step="1"
               required
           /></label>
-          <fieldset>
-            <legend>Topic preferences</legend>
-            <p class="field-hint">Less: one story. Hide: none.</p>
-            <div id="topics" class="topics"></div>
-          </fieldset>
           <details id="settings-issues" hidden>
             <summary>Issues</summary>
             <div id="settings-warnings"></div>

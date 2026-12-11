@@ -284,6 +284,11 @@ test("serves self-only assets with production file iframe compatibility", async 
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /connect-src 'self'/);
   assert.doesNotMatch(csp, /unsafe-inline|https?:|\*/);
+  for (const path of ["/app.js", "/source-setup.js", "/icons.js"]) {
+    const asset = await call(port, { path, method: "GET", body: "" });
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers["content-type"], /javascript/);
+  }
   const unknown = await call(port, {
     path: "/lib/agent.mjs",
     method: "GET",
@@ -545,4 +550,31 @@ test("file-backed sidebar navigation can load the shell without opening cross-si
     assert.equal(response.status, 403);
   }
   assert.equal(effects.prepared, 0);
+});
+
+test("host-provided Vim hints load as a self-only asset without an iframe capability bridge", async (t) => {
+  const script = "globalThis.newsHintFixture = true;";
+  const h = await serve(t, { hintBridge: script });
+  const shell = await call(h.port, { path: "/", method: "GET", body: "" });
+  assert.match(shell.text, /<script src="holi-hints.js"><\/script>/);
+  assert.doesNotMatch(
+    shell.headers["content-security-policy"],
+    /unsafe-inline|unsafe-eval/,
+  );
+  const asset = await call(h.port, { path: "/holi-hints.js", method: "GET", body: "" });
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers["content-type"], /javascript/);
+  assert.equal(asset.text, script);
+  const standalone = await serve(t);
+  const withoutHost = await call(standalone.port, {
+    path: "/",
+    method: "GET",
+    body: "",
+  });
+  assert.doesNotMatch(withoutHost.text, /holi-hints\.js/);
+  assert.equal(
+    (await call(standalone.port, { path: "/holi-hints.js", method: "GET", body: "" }))
+      .status,
+    404,
+  );
 });

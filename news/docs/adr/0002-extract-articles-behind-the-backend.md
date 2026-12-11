@@ -1,6 +1,6 @@
 # 0002: Extract articles and proxy pictures behind the backend
 
-- Status: Accepted
+- Status: Superseded for the News reading UI by [ADR 0007](0007-use-original-pages-and-soft-interest-feedback.md); backend thumbnail extraction and transport constraints remain in force.
 - Date: 2026-12-10
 
 ## Context

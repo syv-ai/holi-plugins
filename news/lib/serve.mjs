@@ -12,6 +12,7 @@ const web = new URL("../web/", import.meta.url);
 const files = {
   "/": "index.html",
   "/app.js": "app.js",
+  "/icons.js": "icons.js",
   "/style.css": "style.css",
   "/source-setup.js": "source-setup.js",
 };
@@ -25,6 +26,7 @@ const dayFor = (date) =>
 
 export function createNewsServer({
   news,
+  hintBridge = null,
   reader = createReader(),
   now = () => new Date(),
   setTimer = setTimeout,
@@ -156,6 +158,12 @@ export function createNewsServer({
             return send(200, { ok: false, code, message: messages[code] });
           }
         }
+        if (
+          pathname === "/holi-hints.js" &&
+          hintBridge !== null &&
+          req.method === "GET"
+        )
+          return send(200, hintBridge, "text/javascript; charset=utf-8");
         const file = Object.hasOwn(files, pathname) ? files[pathname] : null;
         if (req.method !== "GET" || !file) return refuse(404, "Not found");
         const type = file.endsWith(".html")
@@ -163,7 +171,12 @@ export function createNewsServer({
           : file.endsWith(".css")
             ? "text/css; charset=utf-8"
             : "text/javascript; charset=utf-8";
-        return send(200, await readFile(new URL(file, web)), type);
+        let body = await readFile(new URL(file, web));
+        if (file === "index.html" && hintBridge !== null)
+          body = body
+            .toString("utf8")
+            .replace("</body>", '<script src="holi-hints.js"></script></body>');
+        return send(200, body, type);
       };
       handle().catch(() =>
         send(500, { ok: false, code: "INTERNAL", message: "Operation failed" }),
@@ -288,7 +301,7 @@ function validate(operation, value) {
       typeof value.revision !== "string" ||
       !value.revision ||
       value.revision.length > 128 ||
-      !["not-interested", "less-topic", "reset-dismissed"].includes(value.action)
+      !["not-interested", "less-like", "reset-dismissed"].includes(value.action)
     )
       throw fail("Invalid feedback");
     if (value.action === "reset-dismissed") optional = ["articleId"];
@@ -378,7 +391,18 @@ if (
     sources: createSourceReader(),
     agent: createAgent(),
   });
-  const server = createNewsServer({ news });
+  let hintBridge = null;
+  if (process.env.HOLI_BRIDGE_SCRIPT) {
+    try {
+      hintBridge = await readFile(process.env.HOLI_BRIDGE_SCRIPT);
+    } catch {
+      console.error(
+        "Could not load Holi's keyboard integration. Restart Holi and try again.",
+      );
+      process.exit(1);
+    }
+  }
+  const server = createNewsServer({ news, hintBridge });
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => server.close());
   server.on("error", () => {

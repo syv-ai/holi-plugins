@@ -15,18 +15,15 @@ const preferences = {
       url: "https://example.test/feed",
       kind: "feed",
       label: "Example",
-      topic: "Design",
     },
   ],
   editionSize: 6,
-  topics: { Design: "normal" },
 };
 const story = (id, title = `Story ${id}`) => ({
   id: `story-${id}`,
   title,
   url: "https://example.test/article",
   source: "Example",
-  topic: "Design",
   publishedAt: null,
   excerpt: "A short excerpt.",
 });
@@ -47,9 +44,8 @@ const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
     maxSources: 20,
     minEditionSize: 1,
     sourceKinds: ["auto", "feed", "listing"],
-    topicPreferences: ["normal", "less", "hide"],
   },
-  feedbackActions: ["not-interested", "less-topic", "reset-dismissed"],
+  feedbackActions: ["not-interested", "less-like", "reset-dismissed"],
 });
 
 function harness(t, initial = snapshot()) {
@@ -60,15 +56,6 @@ function harness(t, initial = snapshot()) {
   let failure = null;
   let finishPrepare = null;
   let deferPrepare = false;
-  let articleResult = {
-    available: true,
-    byline: "An author",
-    blocks: [
-      { type: "heading", text: "Article details" },
-      { type: "paragraph", text: "Publisher text in a uniform reader." },
-    ],
-  };
-  let articleWait = null;
   const fetch = async (url, options) => {
     calls.push({ url, options, body: JSON.parse(options.body) });
     const op = url.slice("/api/".length);
@@ -96,10 +83,6 @@ function harness(t, initial = snapshot()) {
           },
         }),
       };
-    if (op === "article") {
-      if (articleWait) await articleWait;
-      return { status: 200, json: async () => ({ ok: true, value: articleResult }) };
-    }
     if (op === "stop") {
       current = structuredClone(current);
       current.run = null;
@@ -143,18 +126,30 @@ function harness(t, initial = snapshot()) {
     deferPrepare() {
       deferPrepare = true;
     },
-    article(value) {
-      articleResult = value;
-    },
-    deferArticle() {
-      let release;
-      articleWait = new Promise((resolve) => {
-        release = resolve;
-      });
-      return release;
-    },
   };
 }
+
+test("edition chrome uses named icons without promotional copy or story counts", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  for (const [id, name] of [
+    ["refresh", "Refresh edition"],
+    ["settings", "Sources & settings"],
+  ]) {
+    const control = doc.getElementById(id);
+    assert.equal(control.getAttribute("aria-label"), name);
+    assert.equal(control.textContent.trim(), "");
+  }
+  assert.doesNotMatch(
+    doc.querySelector("#edition").textContent,
+    /YOUR DAILY EDITION|A few things worth your time|A finite selection from sources you chose|\b4 stories\b/,
+  );
+  assert.equal(
+    doc.querySelector(".edition-end span").textContent,
+    "You’re all caught up.",
+  );
+});
 
 test("unresolved agent ownership does not block requesting a source-only refresh", async (t) => {
   const initial = snapshot();
@@ -180,7 +175,7 @@ test("finite edition shows a lead, two supporting stories and remaining stories"
   assert.equal(h.dom.window.document.querySelectorAll(".rest .story").length, 1);
   assert.match(
     h.dom.window.document.querySelector(".edition-end").textContent,
-    /4 stories/,
+    /You’re all caught up\./,
   );
   h.app.destroy();
 });
@@ -198,7 +193,7 @@ test("zero and one story editions have useful end states", async (t) => {
   assert.equal(one.dom.window.document.querySelectorAll(".story").length, 1);
   assert.match(
     one.dom.window.document.querySelector(".edition-end").textContent,
-    /1 story/,
+    /You’re all caught up\./,
   );
   one.app.destroy();
 });
@@ -372,12 +367,12 @@ test("source names open editable parameters without exposing inline fields", asy
   const h = harness(t, value);
   await settle();
   const doc = h.dom.window.document;
-  assert.equal(doc.querySelectorAll(".story-actions button")[1].disabled, true);
+  assert.equal(doc.querySelectorAll(".story-actions button")[1].disabled, false);
   doc.querySelector("#settings").click();
   const row = doc.querySelector("#sources button");
   assert.equal(row.textContent, "Example");
   assert.equal(doc.querySelector("#sources input, #sources select"), null);
-  assert.equal(doc.querySelector("#topics").closest("fieldset").hidden, true);
+  assert.equal(doc.querySelector("#topics"), null);
   row.click();
   await settle();
   assert.equal(doc.querySelector("#source-dialog").open, true);
@@ -414,81 +409,38 @@ test("story thumbnails are same-origin and failures show an empty image state", 
   assert.equal(h.dom.window.document.querySelector(".lead .art-mark"), null);
 });
 
-test("headline opens a uniform reader, preserves inert content and returns to the edition", async (t) => {
+test("headlines and images link to originals without an extracted reader", async (t) => {
   const h = harness(t);
   await settle();
-  h.article({
-    available: true,
-    byline: "An author",
-    blocks: [
-      { type: "heading", text: "Article details" },
-      { type: "paragraph", text: '<img src=x onerror="alert(1)">' },
-    ],
-  });
-  const document = h.dom.window.document;
-  document.querySelector(".lead h2 a").click();
+  const doc = h.dom.window.document;
+  for (const link of doc.querySelectorAll(".story-link, .art")) {
+    assert.equal(link.href, "https://example.test/article");
+    assert.equal(link.target, "_self");
+  }
+  assert.equal(doc.querySelector("#reader"), null);
+  assert.equal(doc.querySelector(".original-link"), null);
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/article"),
+    false,
+  );
+});
+
+test("feedback icons stay available without topics and retain accessible names", async (t) => {
+  const h = harness(t);
   await settle();
-  const reader = document.querySelector("#reader");
-  assert.equal(reader.hidden, false);
-  assert.equal(document.querySelector("#edition").hidden, true);
-  assert.equal(reader.querySelector("h1").textContent, "Story 1");
-  assert.equal(reader.querySelector("h2").textContent, "Article details");
-  assert.equal(
-    reader.querySelector(".reader-content p").textContent,
-    '<img src=x onerror="alert(1)">',
-  );
-  assert.equal(reader.querySelector(".reader-content img"), null);
-  assert.equal(
-    reader.querySelector(".original-link").href,
-    "https://example.test/article",
-  );
-  assert.equal(reader.querySelector(".original-link").rel, "noopener noreferrer");
-  assert.deepEqual(h.calls.find((call) => call.url === "/api/article").body, {
+  const doc = h.dom.window.document;
+  const less = doc.querySelector('.lead button[aria-label="Too much of this"]');
+  const dismiss = doc.querySelector('.lead button[aria-label="Not interested"]');
+  assert.equal(less.disabled, false);
+  assert.equal(less.textContent.trim(), "");
+  assert.equal(dismiss.textContent.trim(), "");
+  less.click();
+  await settle();
+  assert.deepEqual(h.calls.find((call) => call.url === "/api/feedback").body, {
+    revision: "r1",
     articleId: "story-1",
+    action: "less-like",
   });
-  reader.querySelector("button").click();
-  assert.equal(reader.hidden, true);
-  assert.equal(document.querySelector("#edition").hidden, false);
-  assert.equal(document.querySelectorAll(".story").length, 4);
-});
-
-test("reader offers original and retry on failure, and late content cannot reopen it", async (t) => {
-  const h = harness(t);
-  await settle();
-  const document = h.dom.window.document;
-  h.fail({ ok: false, code: "UNAVAILABLE", message: "Offline" });
-  document.querySelector(".lead h2 a").click();
-  await settle();
-  const reader = document.querySelector("#reader");
-  assert.match(reader.textContent, /Could not load/);
-  assert.ok(reader.querySelector("a[href]"));
-  const release = h.deferArticle();
-  [...reader.querySelectorAll("button")]
-    .find((button) => button.textContent === "Retry")
-    .click();
-  await settle();
-  assert.equal(reader.querySelector("article").getAttribute("aria-busy"), "true");
-  reader.querySelector("button").click();
-  release();
-  await settle();
-  assert.equal(reader.hidden, true);
-  assert.equal(reader.children.length, 0);
-});
-
-test("restricted articles keep the original link and show only the saved excerpt", async (t) => {
-  const h = harness(t);
-  await settle();
-  h.article({ available: false, restricted: true, blocks: [] });
-  const document = h.dom.window.document;
-  document.querySelector(".lead .art").click();
-  await settle();
-  const reader = document.querySelector("#reader");
-  assert.match(reader.textContent, /requires publisher access/);
-  assert.match(reader.textContent, /A short excerpt/);
-  assert.equal(
-    reader.querySelector(".original-link").href,
-    "https://example.test/article",
-  );
 });
 
 test("pictures expose loading until ready and unchanged status polls do not restart it", async (t) => {
@@ -509,23 +461,11 @@ test("pictures expose loading until ready and unchanged status polls do not rest
   assert.equal(doc.querySelector(".lead img").hidden, false);
 });
 
-test("reader picture failures end loading without collapsing its image region", async (t) => {
-  const h = harness(t);
-  await settle();
-  const doc = h.dom.window.document;
-  doc.querySelector(".lead h2 a").click();
-  await settle();
-  const hero = doc.querySelector(".reader-image");
-  assert.equal(hero.getAttribute("aria-busy"), "true");
-  hero.querySelector("img").dispatchEvent(new h.dom.window.Event("error"));
-  assert.equal(hero.getAttribute("aria-busy"), "false");
-  assert.equal(hero.hidden, false);
-  assert.match(hero.textContent, /No image available/);
-});
-
-test("settings omit Topic and Page choices without erasing legacy source metadata", async (t) => {
+test("settings omit retired topics while retaining legacy Page sources", async (t) => {
   const initial = snapshot();
   initial.preferences.value.sources[0].kind = "page";
+  initial.preferences.value.sources[0].topic = "Design";
+  initial.preferences.value.topics = { Design: "less" };
   const h = harness(t, initial);
   await settle();
   const doc = h.dom.window.document;
@@ -549,7 +489,7 @@ test("settings omit Topic and Page choices without erasing legacy source metadat
   const saved = h.calls.find((call) => call.url === "/api/preferences");
   assert.equal(saved.body.preferences.editionSize, 35);
   assert.equal(saved.body.preferences.sources[0].kind, "page");
-  assert.equal(saved.body.preferences.sources[0].topic, "Design");
+  assert.equal(doc.querySelector("#topics"), null);
 });
 
 test("changing a source type opens validation without mutating the settings draft", async (t) => {

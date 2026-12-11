@@ -4,7 +4,7 @@ import { selectEdition } from "../lib/edition.mjs";
 
 const story = (id, source, topic, publishedAt) => ({ id, source, topic, publishedAt });
 
-test("finite edition rotates sources and honors dismissal and hidden topics", () => {
+test("finite edition rotates sources and honors dismissal without legacy topic filtering", () => {
   const articles = [
     story("a1", "A", "world", "2026-12-10"),
     story("a2", "A", "world", "2026-12-09"),
@@ -18,11 +18,11 @@ test("finite edition rotates sources and honors dismissal and hidden topics", ()
   );
   assert.deepEqual(
     stories.map((item) => item.id),
-    ["a2", "c1"],
+    ["a2", "b1", "c1"],
   );
 });
 
-test("selection skips capped topics until eligible stories fill the edition", () => {
+test("retired topic caps do not prevent source-balanced selection", () => {
   const articles = [
     story("a", "A", "less", "2026-12-10"),
     story("b", "A", "less", "2026-12-09"),
@@ -35,7 +35,7 @@ test("selection skips capped topics until eligible stories fill the edition", ()
     selectEdition(articles, { editionSize: 3, topics: { less: "less" } }).map(
       (item) => item.id,
     ),
-    ["a", "f", "d"],
+    ["a", "e", "b"],
   );
 });
 
@@ -58,7 +58,7 @@ test("newest dates and stable IDs determine source rotation regardless of collec
   );
 });
 
-test("duplicates, hidden topics and dismissed IDs cannot consume a finite slot", () => {
+test("duplicates and dismissed IDs cannot consume a finite slot", () => {
   const articles = [
     story("a", "A", "normal", null),
     story("a", "A", "normal", null),
@@ -70,6 +70,6 @@ test("duplicates, hidden topics and dismissed IDs cannot consume a finite slot",
     selectEdition(articles, { editionSize: 2, topics: { hidden: "hide" } }, ["c"]).map(
       (item) => item.id,
     ),
-    ["a", "d"],
+    ["a", "b"],
   );
 });

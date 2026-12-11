@@ -22,7 +22,6 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       prompt: $("#source-prompt").value.trim(),
       kind,
       label: $("#source-label").value.trim(),
-      topic: source.topic || "",
       ...(kind === "listing"
         ? {
             selectors: Object.fromEntries(
@@ -34,6 +33,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
   }
   function fill(value) {
     source = structuredClone(value);
+    delete source.topic;
     for (const key of ["url", "prompt", "label"])
       $("#source-" + key).value = value[key] || "";
     $("#source-kind").value = value.kind === "page" ? "auto" : value.kind || "auto";
@@ -281,7 +281,6 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
           url: "",
           kind: "auto",
           label: "",
-          topic: "",
           prompt: "",
         },
       );

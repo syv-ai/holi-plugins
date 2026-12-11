@@ -4,7 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { publicSourceUrl } from "./sources.mjs";
 import { validSelectors } from "./listings.mjs";
 
-const defaults = { sources: [], editionSize: 20, topics: {} };
+const defaults = { sources: [], editionSize: 20 };
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH = /^[a-f0-9]{16,64}$/i;
@@ -24,7 +24,7 @@ const exact = (value, fields, optional = []) =>
   object(value) &&
   fields.every((key) => Object.hasOwn(value, key)) &&
   Object.keys(value).every((key) => fields.includes(key) || optional.includes(key));
-const topic = (value) =>
+const legacyTopic = (value) =>
   typeof value === "string" &&
   /^(?!__proto__$|constructor$|prototype$)[\p{L}\p{N}][\p{L}\p{N} _.-]{0,59}$/u.test(
     value,
@@ -46,12 +46,12 @@ const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(va
 
 export function validSource(s, { draft = false, discovery = false } = {}) {
   if (
-    !exact(s, ["id", "url", "kind", "label", "topic"], ["prompt", "selectors"]) ||
+    !exact(s, ["id", "url", "kind", "label"], ["prompt", "selectors", "topic"]) ||
     typeof s.id !== "string" ||
     !UUID.test(s.id) ||
     !text(s.label, 100) ||
     (!draft && !s.label.trim()) ||
-    !(s.topic === "" || topic(s.topic)) ||
+    !(s.topic === undefined || s.topic === "" || legacyTopic(s.topic)) ||
     !["auto", "feed", "page", "listing"].includes(s.kind) ||
     !text(s.url, 2048) ||
     (s.prompt !== undefined && !text(s.prompt, 2000)) ||
@@ -70,12 +70,12 @@ export function validSource(s, { draft = false, discovery = false } = {}) {
 
 function validPreferences(v) {
   if (
-    !exact(v, ["sources", "editionSize", "topics"]) ||
+    !exact(v, ["sources", "editionSize"], ["topics"]) ||
     !Array.isArray(v.sources) ||
     v.sources.length > 20 ||
     !Number.isSafeInteger(v.editionSize) ||
     v.editionSize < 1 ||
-    !object(v.topics)
+    (v.topics !== undefined && !object(v.topics))
   )
     return false;
   const ids = new Set();
@@ -87,7 +87,7 @@ function validPreferences(v) {
       ids.has(s.id) ||
       !text(s.label, 100) ||
       !s.label.trim() ||
-      !(s.topic === "" || topic(s.topic)) ||
+      !(s.topic === undefined || s.topic === "" || legacyTopic(s.topic)) ||
       !["auto", "feed", "page", "listing"].includes(s.kind) ||
       !text(s.url, 2048)
     )
@@ -99,13 +99,32 @@ function validPreferences(v) {
       return false;
     }
   }
-  return Object.entries(v.topics).every(
-    ([k, x]) => topic(k) && ["normal", "less", "hide"].includes(x),
+  return Object.entries(v.topics ?? {}).every(
+    ([k, x]) => legacyTopic(k) && ["normal", "less", "hide"].includes(x),
   );
 }
+function normalizePreferences(value) {
+  return {
+    sources: value.sources.map(({ topic, ...source }) => source),
+    editionSize: value.editionSize,
+  };
+}
+
 function validFeedback(v) {
   return (
-    exact(v, ["dismissedArticleIds"]) &&
+    exact(v, ["dismissedArticleIds"], ["lessLike"]) &&
+    (v.lessLike === undefined ||
+      (Array.isArray(v.lessLike) &&
+        v.lessLike.length <= 50 &&
+        new Set(v.lessLike.map((item) => item?.id)).size === v.lessLike.length &&
+        v.lessLike.every(
+          (item) =>
+            exact(item, ["id", "title", "source"]) &&
+            text(item.id, 256) &&
+            Boolean(item.id) &&
+            text(item.title, 300) &&
+            text(item.source, 100),
+        ))) &&
     Array.isArray(v.dismissedArticleIds) &&
     v.dismissedArticleIds.length <= 10000 &&
     v.dismissedArticleIds.every((x) => text(x, 256)) &&
@@ -135,15 +154,15 @@ function validEdition(v) {
     if (
       !exact(
         s,
-        ["id", "title", "url", "source", "topic", "publishedAt", "excerpt"],
-        ["sourceId", "imageUrl", "discoveredAt"],
+        ["id", "title", "url", "source", "publishedAt", "excerpt"],
+        ["sourceId", "imageUrl", "discoveredAt", "topic"],
       ) ||
       !text(s.id, 256) ||
       !s.id ||
       ids.has(s.id) ||
       !text(s.title, 300) ||
       !text(s.source, 100) ||
-      !(s.topic === "" || topic(s.topic)) ||
+      !(s.topic === undefined || s.topic === "" || legacyTopic(s.topic)) ||
       !text(s.excerpt, 3000) ||
       !(s.publishedAt === null || iso(s.publishedAt))
     )
@@ -151,7 +170,7 @@ function validEdition(v) {
     if (Object.hasOwn(s, "sourceId")) {
       if (typeof s.sourceId !== "string" || !UUID.test(s.sourceId)) return false;
       const owner = v.sources?.find((source) => source.id === s.sourceId);
-      if (!owner || owner.label !== s.source || owner.topic !== s.topic) return false;
+      if (!owner || owner.label !== s.source) return false;
     }
     if (s.discoveredAt !== undefined && !iso(s.discoveredAt)) return false;
     if (s.imageUrl !== undefined) {
@@ -254,7 +273,7 @@ export function createStore(vault) {
           !validPreferences(stored.value)
         )
           throw Error();
-        lastPreferences = stored.value;
+        lastPreferences = normalizePreferences(stored.value);
       } else lastPreferences = structuredClone(defaults);
     } catch {
       preferenceError = "Preferences file is invalid";
@@ -345,6 +364,7 @@ export function createStore(vault) {
       serialized(() =>
         withDirectory(async (directory) => {
           if (!validPreferences(value)) throw fail("INVALID", "Invalid preferences");
+          value = normalizePreferences(value);
           await check(directory, expected);
           await atomic(
             directory,

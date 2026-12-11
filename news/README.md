@@ -46,7 +46,8 @@ identify a publisher from a description and actively search its website and the 
 a suitable feed, even when the page does not advertise one. If no suitable feed is
 found, it proposes editable XPath rules for a real public listing. New setup offers
 feeds and listings, not single-page sources. Existing saved Page sources remain readable
-and are detected again when reconfigured; existing topic metadata is preserved. For example,
+and are detected again when reconfigured. Legacy topic metadata is ignored and omitted
+from subsequent preference writes. For example,
 `https://huggingface.co/models?pipeline_tag=text-generation&sort=created` can produce
 individual model entries rather than one story for the whole models page.
 
@@ -79,17 +80,19 @@ the code checkout. Files use private permissions (`0600`, directories `0700`). T
 editable files are:
 
 - `preferences.local.json`:
-  `{"value":{"sources":[],"editionSize":20,"topics":{}},"revision":"an-edit-marker"}`.
+  `{"value":{"sources":[],"editionSize":20},"revision":"an-edit-marker"}`.
   Each source has `id` (a unique UUID), `url` (a public HTTPS URL), `kind` (`auto`,
-  `feed`, or `listing`; legacy `page` remains readable), `label`, and `topic`
-  (blank for new sources). Sources may
+  `feed`, or `listing`; legacy `page` remains readable), and `label`. Sources may
   also have a `prompt` (up to 2,000 characters); listing sources require `selectors`
   with `items`, `title` and `link` XPath strings and optional `description`, `date` and
   `image` expressions (up to 1,000 characters each). Edition size defaults to 20 and
   accepts positive whole numbers; existing saved counts are preserved. It is a target:
   actual editions cannot exceed available eligible items or the bounded 120-candidate
-  collection. Existing topic preferences remain `normal`, `less`, or `hide`.
-- `feedback.local.json`: `{"dismissedArticleIds":[]}`.
+  collection. Topics and their old filters are retired; legacy fields are ignored.
+- `feedback.local.json`: `{"dismissedArticleIds":[]}` with optional `lessLike` examples
+  (`id`, `title`, `source`). **Too much of this** means interested, but less often.
+  Click its icon again to undo; it never dismisses a story or caps a topic or source.
+  The next approved curation receives this signal. The newest 50 examples are retained.
 
 You may edit these files while News is running; preserve the JSON shape and private
 permissions. Every byte change, including whitespace, changes the revision used for
@@ -108,8 +111,8 @@ no independent daemon or hosted scheduler when that process is stopped.
 
 With agent approval, curation ranks collected items by importance, relevance to the
 source requests, novelty and recency. The first chosen item is the large lead story.
-Publication, reopening and live feedback preserve that order while filtering dismissed,
-hidden or otherwise ineligible stories. Without the agent, fallback editions keep
+Publication, reopening and live feedback preserve that order while filtering dismissed
+or otherwise ineligible stories. Without the agent, fallback editions keep
 source-balanced recent-first selection.
 
 Curation cannot invent article text. Available excerpts must remain verbatim; title-only
@@ -119,14 +122,20 @@ browse for missing context or promise independent fact-checking. See the
 
 ## Pictures and reading
 
-Cards show publisher pictures when the public article provides a usable image. Click a
-headline or picture to open a uniform reader with source attribution, article text and a
-header picture. **Back to edition** returns to the finite edition; **Open original** is
-available both on the card and in the reader. Extraction failures offer Retry, and
-restricted or non-readable articles retain the saved excerpt and original-source link.
-News does not bypass paywalls or execute publisher JavaScript.
+Headlines and pictures open the original page instead of an extracted reader. With a
+compatible Holi build and Browser enabled, they open in a native Holi browser tab;
+otherwise they open in the system browser. Publishers retain their layout, scripts,
+ads and access requirements. Browser tabs use Holi’s existing Vim controls. News does
+not iframe publisher pages or promise access through login, paywall or anti-bot checks.
 
-Pictures and article text are fetched by the plugin backend, not by an embedded
+News uses icon controls with accessible names and hover labels. When Holi provides
+`HOLI_BRIDGE_SCRIPT`, News serves that public hint script as a same-origin asset without
+weakening CSP or exposing credentials. Vim hints can discover its buttons, headlines
+and pictures; native settings and source dialogs require the host’s modal-hint support.
+The News document remains transparent.
+See [the reading and feedback decision](docs/adr/0007-use-original-pages-and-soft-interest-feedback.md).
+
+Pictures and thumbnail-discovery HTML are fetched by the plugin backend, not by an embedded
 publisher page. No browser cookies or Holi credentials are sent. Publishers and image
 hosts still see requests from this machine’s IP address. Fetching is bounded and uses
 public HTTPS only. Pictures show a loading shimmer until decoded; missing or unsupported

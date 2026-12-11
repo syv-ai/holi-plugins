@@ -633,7 +633,6 @@ function article(url, title, source, excerpt, publishedAt) {
     url: url.href,
     sourceId: source.id,
     source: String(source.label ?? ""),
-    topic: String(source.topic ?? ""),
     publishedAt,
     excerpt,
   };

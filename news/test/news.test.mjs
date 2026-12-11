@@ -172,6 +172,27 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("legacy topics do not filter stories or reach the agent", async (t) => {
+  const f = await fixture(t, { articles: [article("a"), article("b")] });
+  await edit(f.news, (preferences) => {
+    preferences.topics = { science: "hide" };
+  });
+  const state = await f.news.prepare();
+  assert.deepEqual(
+    state.edition.stories.map((story) => story.id),
+    ["a", "b"],
+  );
+  assert.equal(Object.hasOwn(state.preferences.value, "topics"), false);
+  assert.ok(
+    state.preferences.value.sources.every((source) => !Object.hasOwn(source, "topic")),
+  );
+  assert.ok(state.edition.stories.every((story) => !Object.hasOwn(story, "topic")));
+  const { attempt } = await f.store.read();
+  const input = await f.store.readArtifact("input", attempt.id);
+  assert.equal(Object.hasOwn(input.preferences, "topics"), false);
+  assert.ok(input.articles.every((story) => !Object.hasOwn(story, "topic")));
+});
+
 test("unapproved collection publishes a finite source edition without launching", async (t) => {
   const f = await fixture(t, { available: false });
   const state = await f.news.prepare();
@@ -460,7 +481,7 @@ test("completed result re-applies preferences and feedback edited during curatio
   await f.news.prepare();
   await edit(f.news, (preferences) => {
     preferences.sources = [sourceB];
-    preferences.topics.world = "less";
+    preferences.editionSize = 1;
   });
   await f.result((result, input) => ({
     ...result,
@@ -503,7 +524,7 @@ test("changing a source URL during collection cannot publish old-source material
   assert.ok(state.warnings.length);
 });
 
-test("less-topic caps without dismissing, dismissal applies immediately, reset restores dismissed IDs and stale revisions conflict", async (t) => {
+test("soft moderation keeps stories and survives dismissal reset with revision checks", async (t) => {
   const f = await fixture(t, {
     available: false,
     articles: [article("a"), article("b"), article("c", sourceB)],
@@ -512,14 +533,14 @@ test("less-topic caps without dismissing, dismissal applies immediately, reset r
   const less = await f.news.feedback({
     revision: initial.preferences.revision,
     articleId: "a",
-    action: "less-topic",
+    action: "less-like",
   });
   assert.deepEqual(less.feedback.dismissedArticleIds, []);
-  assert.equal(less.preferences.value.topics.science, "less");
-  assert.equal(
-    less.edition.stories.filter((story) => story.topic === "science").length,
-    1,
-  );
+  assert.equal(Object.hasOwn(less.preferences.value, "topics"), false);
+  assert.equal(less.edition.stories.length, 3);
+  assert.deepEqual(less.feedback.lessLike, [
+    { id: "a", title: "Title a", source: "A" },
+  ]);
   assert.ok(less.edition.stories.some((story) => story.id === "a"));
   await assert.rejects(
     f.news.feedback({
@@ -547,7 +568,50 @@ test("less-topic caps without dismissing, dismissal applies immediately, reset r
     action: "reset-dismissed",
   });
   assert.ok(reset.edition.stories.some((story) => story.id === "a"));
-  assert.equal(reset.preferences.value.topics.science, "less");
+  assert.deepEqual(reset.feedback.lessLike, less.feedback.lessLike);
+  assert.deepEqual(
+    (await f.reopen().snapshot()).feedback.lessLike,
+    less.feedback.lessLike,
+  );
+});
+
+test("moderation examples reach future curation without hiding stories and can be undone", async (t) => {
+  const f = await fixture(t, {
+    available: false,
+    articles: [article("a"), article("b")],
+  });
+  const initial = await f.news.prepare();
+  const saved = await f.news.feedback({
+    revision: initial.preferences.revision,
+    articleId: "a",
+    action: "less-like",
+  });
+  assert.deepEqual(saved.feedback.lessLike, [
+    { id: "a", title: "Title a", source: "A" },
+  ]);
+  assert.equal(saved.edition.stories.length, 2);
+  f.setAvailable(true);
+  const reopened = f.reopen();
+  await reopened.prepare();
+  const { attempt } = await f.store.read();
+  const input = await f.store.readArtifact("input", attempt.id);
+  assert.deepEqual(input.feedback.lessLike, saved.feedback.lessLike);
+  await f.result((result) => ({
+    ...result,
+    stories: input.articles.map((item) => ({
+      articleId: item.id,
+      excerpt: item.excerpt.slice(0, 20),
+    })),
+  }));
+  const curated = await reopened.snapshot();
+  assert.equal(curated.edition.stories.length, 2);
+  const undone = await reopened.feedback({
+    revision: curated.preferences.revision,
+    articleId: "a",
+    action: "less-like",
+  });
+  assert.deepEqual(undone.feedback.lessLike, []);
+  assert.equal(undone.edition.stories.length, 2);
 });
 
 test("empty or failed collection preserves the previous real edition day and never launches", async (t) => {
@@ -701,7 +765,7 @@ test("unknown mutation fields and invalid schemas are rejected without changing 
   await assert.rejects(
     f.news.feedback({
       revision: state.preferences.revision,
-      action: "less-topic",
+      action: "less-like",
       articleId: "invented",
     }),
     { code: "INVALID" },

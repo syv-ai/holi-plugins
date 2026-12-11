@@ -26,7 +26,7 @@ async function fixture() {
   const vault = await mkdtemp(path.join(os.tmpdir(), "news-store-"));
   return { vault, store: createStore(vault) };
 }
-const prefs = () => ({ sources: [], editionSize: 6, topics: {} });
+const prefs = () => ({ sources: [], editionSize: 6 });
 
 test("new editions default to twenty stories and accept larger positive targets", async (t) => {
   const { vault, store } = await fixture();
@@ -36,7 +36,6 @@ test("new editions default to twenty stories and accept larger positive targets"
     url: "https://example.test/feed",
     kind: "feed",
     label: "Example",
-    topic: "",
   };
   const initial = await store.read();
   await store.writePreferences(initial.preferences.revision, {
@@ -49,7 +48,6 @@ test("new editions default to twenty stories and accept larger positive targets"
     url: "https://example.test/" + i,
     sourceId: source.id,
     source: source.label,
-    topic: "",
     publishedAt: null,
     excerpt: "",
   }));
@@ -152,14 +150,13 @@ test("refuses symlinked storage parents without writing outside the vault", asyn
   assert.deepEqual(await (await import("node:fs/promises")).readdir(outside), []);
 });
 
-test("accepts UI UUID sources with blank topics and rejects unsafe URL preferences", async () => {
+test("accepts UI UUID sources without topics and rejects unsafe URL preferences", async () => {
   const { store } = await fixture();
   const source = {
     id: randomUUID(),
     url: "https://news.example:443/feed",
     kind: "auto",
     label: "News",
-    topic: "",
   };
   const initial = await store.read();
   const saved = await store.writePreferences(initial.preferences.revision, {
@@ -302,7 +299,6 @@ test("round-trips edition source ownership and attempt retirement and stop confi
     url: "https://news.example/feed",
     kind: "feed",
     label: "News",
-    topic: "",
   };
   const story = {
     id: "article",
@@ -310,7 +306,6 @@ test("round-trips edition source ownership and attempt retirement and stop confi
     url: "https://news.example/article",
     sourceId: source.id,
     source: source.label,
-    topic: "",
     publishedAt: null,
     excerpt: "Collected text",
   };
@@ -362,7 +357,7 @@ test("round-trips edition source ownership and attempt retirement and stop confi
     { stories: [{ ...story, sourceId: randomUUID() }] },
     { stories: [{ ...story, sourceId: 42 }] },
     { stories: [{ ...story, source: "Another source" }] },
-    { stories: [{ ...story, topic: "Another topic" }] },
+    { stories: [{ ...story, title: 42 }] },
     { sources: undefined },
     { day: "2026-02-30" },
   ])
@@ -467,7 +462,6 @@ test("persists real News preparation and confirmed-stop metadata without schema 
     url: "https://news.example/feed",
     kind: "feed",
     label: "News",
-    topic: "",
   };
   await store.writePreferences((await store.read()).preferences.revision, {
     ...prefs(),
@@ -526,4 +520,37 @@ test("persists real News preparation and confirmed-stop metadata without schema 
   } finally {
     await news.close();
   }
+});
+
+test("legacy topic preferences preserve source identity and counts without read-time rewrites", async () => {
+  const { vault, store } = await fixture();
+  const initial = await store.read();
+  await store.writePreferences(initial.preferences.revision, prefs());
+  const source = {
+    id: randomUUID(),
+    url: "https://news.example/legacy-page",
+    kind: "page",
+    label: "Legacy page",
+  };
+  const value = {
+    sources: [{ ...source, topic: "Science" }],
+    editionSize: 35,
+    topics: { Science: "hide" },
+  };
+  const file = path.join(vault, store.root, "preferences.local.json");
+  const original = JSON.stringify({ value, revision: "legacy" });
+  await writeFile(file, original);
+  const reopened = createStore(vault);
+  const loaded = await reopened.read();
+  assert.equal(loaded.preferenceError, null);
+  assert.deepEqual(loaded.preferences.value, { sources: [source], editionSize: 35 });
+  assert.equal(await readFile(file, "utf8"), original);
+  await reopened.writePreferences(loaded.preferences.revision, {
+    ...loaded.preferences.value,
+    editionSize: 36,
+  });
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")).value, {
+    sources: [source],
+    editionSize: 36,
+  });
 });

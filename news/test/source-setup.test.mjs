@@ -90,7 +90,7 @@ test("Enter detects a source while Shift+Enter and composing text do not submit"
   assert.equal(h.doc.querySelector("#source-use").disabled, false);
 });
 
-test("editing a source preserves its existing topic without asking for it", async (t) => {
+test("editing a source discards retired topic metadata", async (t) => {
   const saved = [];
   const h = mount(t, async (_operation, body) => result(body).sourceSetup);
   h.editor.open(
@@ -107,7 +107,7 @@ test("editing a source preserves its existing topic without asking for it", asyn
   assert.equal(h.doc.querySelector("#source-topic"), null);
   h.doc.querySelector("#source-use").click();
   await settle();
-  assert.equal(saved[0].topic, "Design");
+  assert.equal(Object.hasOwn(saved[0], "topic"), false);
 });
 
 test("reconfiguring a legacy Page source detects a supported type before it can be used", async (t) => {
@@ -129,7 +129,7 @@ test("reconfiguring a legacy Page source detects a supported type before it can 
   h.doc.querySelector("#source-use").click();
   await settle();
   assert.equal(saved[0].kind, "feed");
-  assert.equal(saved[0].topic, "Design");
+  assert.equal(Object.hasOwn(saved[0], "topic"), false);
 });
 
 test("removing a source requires its active detection to stop successfully", async (t) => {

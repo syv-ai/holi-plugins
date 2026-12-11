@@ -1,19 +1,11 @@
 export function selectRankedEdition(articles, preferences, dismissed = []) {
   const blocked = new Set(dismissed),
     seen = new Set(),
-    topics = new Set(),
     output = [];
   for (const article of articles) {
     if (output.length >= preferences.editionSize) break;
-    if (
-      blocked.has(article.id) ||
-      seen.has(article.id) ||
-      preferences.topics[article.topic] === "hide" ||
-      (preferences.topics[article.topic] === "less" && topics.has(article.topic))
-    )
-      continue;
+    if (blocked.has(article.id) || seen.has(article.id)) continue;
     seen.add(article.id);
-    topics.add(article.topic);
     output.push(article);
   }
   return output;
@@ -32,37 +24,20 @@ export function selectEdition(articles, preferences, dismissed = []) {
     return a.id.localeCompare(b.id);
   };
   for (const article of [...articles].sort(newest)) {
-    if (
-      blocked.has(article.id) ||
-      seen.has(article.id) ||
-      preferences.topics[article.topic] === "hide"
-    )
-      continue;
+    if (blocked.has(article.id) || seen.has(article.id)) continue;
     seen.add(article.id);
     const key = article.sourceId ?? article.source;
     const list = groups.get(key) ?? [];
     list.push(article);
     groups.set(key, list);
   }
-  const output = [],
-    counts = new Map();
+  const output = [];
   while (output.length < preferences.editionSize) {
     let changed = false;
     for (const items of groups.values()) {
-      let item;
-      while (items.length) {
-        const candidate = items.shift();
-        if (
-          preferences.topics[candidate.topic] === "less" &&
-          counts.has(candidate.topic)
-        )
-          continue;
-        item = candidate;
-        break;
-      }
+      const item = items.shift();
       if (!item) continue;
       output.push(item);
-      counts.set(item.topic, (counts.get(item.topic) ?? 0) + 1);
       changed = true;
       if (output.length === preferences.editionSize) break;
     }

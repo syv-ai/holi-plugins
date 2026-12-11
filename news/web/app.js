@@ -1,4 +1,5 @@
 import { createSourceEditor } from "./source-setup.js";
+import { createIcon } from "./icons.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const API = "/api/";
@@ -20,9 +21,6 @@ export function mount(root = document, options = {}) {
   const edition = $("#edition", root);
   const dialog = $("#settings-dialog", root);
   const notices = $("#notices", root);
-  const reader = $("#reader", root);
-  let readerGeneration = 0;
-  let readerFocus = null;
   let editionSignature = null;
   const sourceEditor = createSourceEditor(root, {
     getSnapshot: () => state.snapshot,
@@ -62,7 +60,7 @@ export function mount(root = document, options = {}) {
       error.code = result?.code || "UNAVAILABLE";
       throw error;
     }
-    if (!["article", "source-preview"].includes(op)) state.snapshot = result.value;
+    if (op !== "source-preview") state.snapshot = result.value;
     state.connected = true;
     return result.value;
   }
@@ -80,20 +78,8 @@ export function mount(root = document, options = {}) {
     const safe = safeArticleUrl(story.url);
     if (safe) {
       link.href = safe;
-      link.target = "_blank";
+      link.target = "_self";
       link.rel = "noopener noreferrer";
-      link.addEventListener("click", (event) => {
-        if (
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        )
-          return;
-        event.preventDefault();
-        openReader(story);
-      });
     } else link.setAttribute("aria-disabled", "true");
     return link;
   }
@@ -136,94 +122,6 @@ export function mount(root = document, options = {}) {
     art.append(image);
   }
 
-  async function openReader(story) {
-    const generation = ++readerGeneration;
-    if (reader.hidden) readerFocus = root.activeElement;
-    reader.hidden = false;
-    edition.hidden = true;
-    notices.hidden = true;
-    reader.replaceChildren();
-    const navigation = root.createElement("nav");
-    navigation.className = "reader-navigation";
-    const original = text("a", "Open original", "original-link");
-    const safe = safeArticleUrl(story.url);
-    if (safe) {
-      original.href = safe;
-      original.target = "_blank";
-      original.rel = "noopener noreferrer";
-    }
-    navigation.append(button("Back to edition", closeReader, "secondary"), original);
-    const heading = text("h1", story.title);
-    const attribution = text(
-      "p",
-      story.source + " · " + formatStoryDate(story),
-      "reader-meta",
-    );
-    const hero = root.createElement("div");
-    hero.className = "reader-image";
-    thumbnail(story, hero);
-
-    const content = root.createElement("article");
-    content.className = "reader-content";
-    content.setAttribute("aria-busy", "true");
-    const loading = text("p", "Loading article…", "reader-status");
-    loading.setAttribute("role", "status");
-    const skeleton = text("span", "", "skeleton");
-    skeleton.setAttribute("aria-hidden", "true");
-    content.append(loading, skeleton);
-    reader.append(navigation, heading, attribution, hero, content);
-    reader.focus();
-    try {
-      const article = await call("article", { articleId: story.id });
-      if (generation !== readerGeneration || state.stopped) return;
-      content.replaceChildren();
-      if (article.byline) attribution.textContent += " · " + article.byline;
-      if (!article.available) {
-        content.append(
-          text(
-            "p",
-            article.restricted
-              ? "This article requires publisher access. Open the original to read it."
-              : "This publisher’s article could not be extracted. Open the original to continue.",
-            "reader-status",
-          ),
-        );
-        if (story.excerpt) content.append(text("p", story.excerpt));
-      } else {
-        for (const block of article.blocks || []) {
-          const tag =
-            { heading: "h2", quote: "blockquote", code: "pre" }[block.type] || "p";
-          content.append(
-            text(tag, block.text, block.type === "list-item" ? "reader-list-item" : ""),
-          );
-        }
-      }
-    } catch {
-      if (generation !== readerGeneration || state.stopped) return;
-      content.replaceChildren(
-        text(
-          "p",
-          "Could not load this article. Retry, or open the original.",
-          "reader-status",
-        ),
-        button("Retry", () => openReader(story), "secondary"),
-      );
-    } finally {
-      if (generation === readerGeneration) content.removeAttribute("aria-busy");
-    }
-  }
-
-  function closeReader() {
-    if (reader.hidden) return;
-    readerGeneration++;
-    reader.hidden = true;
-    reader.replaceChildren();
-    edition.hidden = false;
-    notices.hidden = false;
-    if (readerFocus?.isConnected) readerFocus.focus();
-    else $("#settings", root).focus();
-  }
-
   function storyCard(story, lead = false) {
     const card = root.createElement("article");
     card.className = `story${lead ? " lead" : ""}`;
@@ -235,11 +133,10 @@ export function mount(root = document, options = {}) {
     card.append(art);
     const meta = root.createElement("div");
     meta.className = "story-meta";
-    const topic = text("span", story.topic, "topic");
     const source = text("span", story.source);
     const date = text("time", formatStoryDate(story));
     if (story.publishedAt) date.dateTime = story.publishedAt;
-    meta.append(topic, source, date);
+    meta.append(source, date);
     card.append(meta);
     const heading = root.createElement(lead ? "h2" : "h2");
     const link = articleLink(story, story.title);
@@ -249,27 +146,24 @@ export function mount(root = document, options = {}) {
     if (story.excerpt) card.append(text("p", story.excerpt));
     const actions = root.createElement("div");
     actions.className = "story-actions";
-    const dismiss = button("Not interested", () => feedback(story, "not-interested"));
+    const dismiss = button("", () => feedback(story, "not-interested"), "icon-button");
+    dismiss.setAttribute("aria-label", "Not interested");
+    dismiss.title = "Not interested";
+    dismiss.append(createIcon(root, "dismiss"));
     dismiss.disabled = state.busy;
     actions.append(dismiss);
-    const hasTopic =
-      Boolean(story.topic) &&
-      state.snapshot.preferences.value.sources.some(
-        (source) => source.topic === story.topic,
-      );
-    const less = button("Too much of this", () => feedback(story, "less-topic"));
-    less.disabled = !hasTopic || state.busy;
-    less.title = hasTopic
-      ? "Limit this topic to one story per edition."
-      : "No source is assigned to this topic.";
+    const less = button("", () => feedback(story, "less-like"), "icon-button");
+    less.setAttribute("aria-label", "Too much of this");
+    less.append(createIcon(root, "less"));
+    less.disabled = state.busy;
+    less.setAttribute(
+      "aria-pressed",
+      String(
+        Boolean(state.snapshot.feedback.lessLike?.some((item) => item.id === story.id)),
+      ),
+    );
+    less.title = "I like this, but show less similar content. Click again to undo.";
     actions.append(less);
-    const original = text("a", "Open original", "original-link");
-    if (safeArticleUrl(story.url)) {
-      original.href = safeArticleUrl(story.url);
-      original.target = "_blank";
-      original.rel = "noopener noreferrer";
-    }
-    actions.append(original);
     card.append(actions);
     return card;
   }
@@ -331,43 +225,15 @@ export function mount(root = document, options = {}) {
     const editionData = snapshot.edition;
     const wrap = root.createElement("div");
     wrap.className = "edition";
-    const head = root.createElement("header");
-    head.className = "edition-head";
-    const title = root.createElement("div");
-    title.append(
-      text(
-        "p",
-        editionData.day === today()
-          ? "YOUR DAILY EDITION"
-          : `EDITION · ${editionData.day}`,
-        "kicker",
-      ),
-    );
-    title.append(
-      text(
-        "h1",
-        editionData.day === today()
-          ? "A few things worth your time."
-          : "Your previous edition.",
-      ),
-    );
-    title.append(
-      text(
-        "p",
-        editionData.day === today()
-          ? "A finite selection from sources you chose."
-          : "This edition is from an earlier day. Refresh for today.",
-      ),
-    );
-    head.append(
-      title,
-      text(
-        "span",
-        `${editionData.stories.length} ${editionData.stories.length === 1 ? "story" : "stories"}`,
-        "count",
-      ),
-    );
-    wrap.append(head);
+    if (editionData.day !== today()) {
+      const head = root.createElement("header");
+      head.className = "edition-head";
+      head.append(
+        text("p", "EDITION · " + editionData.day),
+        text("p", "This edition is from an earlier day. Refresh for today."),
+      );
+      wrap.append(head);
+    }
     const stories = editionData.stories.filter(
       (story) => !snapshot.feedback.dismissedArticleIds.includes(story.id),
     );
@@ -398,12 +264,7 @@ export function mount(root = document, options = {}) {
     }
     const end = root.createElement("footer");
     end.className = "edition-end";
-    end.append(
-      text(
-        "span",
-        `You’re all caught up. ${stories.length} ${stories.length === 1 ? "story" : "stories"} in this edition.`,
-      ),
-    );
+    end.append(text("span", "You’re all caught up."));
     end.append(button("Reset dismissed stories", resetDismissed, "quiet"));
     wrap.append(end);
     edition.append(wrap);
@@ -451,7 +312,7 @@ export function mount(root = document, options = {}) {
       notice(
         action === "not-interested"
           ? "Story dismissed."
-          : "This topic is limited to one story per edition.",
+          : "Preference saved for future curation.",
       );
   }
 
@@ -552,33 +413,6 @@ export function mount(root = document, options = {}) {
     );
     $("#settings-issues", root).hidden = issues.length === 0;
     $("#edition-size", root).value = state.draft.editionSize;
-    const topics = $("#topics", root);
-    topics.replaceChildren();
-    const names = new Set([
-      ...Object.keys(state.draft.topics || {}),
-      ...state.draft.sources.map((source) => source.topic).filter(Boolean),
-    ]);
-    topics.closest("fieldset").hidden = names.size === 0;
-    for (const topic of names) {
-      const row = root.createElement("label");
-      row.className = "topic-row";
-      row.append(text("span", topic));
-      const select = root.createElement("select");
-      for (const value of ["normal", "less", "hide"])
-        select.append(option(value, value));
-      select.value = state.draft.topics[topic] || "normal";
-      select.addEventListener("change", () => {
-        state.draft.topics[topic] = select.value;
-      });
-      row.append(select);
-      topics.append(row);
-    }
-  }
-
-  function option(label, value) {
-    const result = text("option", label);
-    result.value = value;
-    return result;
   }
 
   function validateDraft() {
@@ -591,16 +425,6 @@ export function mount(root = document, options = {}) {
       draft.sources.some((source) => !source.label.trim() || source.label.length > 100)
     )
       return "Each source needs a label of at most 100 characters.";
-    if (
-      draft.sources.some(
-        (source) =>
-          source.topic !== "" &&
-          !/^(?!__proto__$|constructor$|prototype$)[\p{L}\p{N}][\p{L}\p{N} _.-]{0,59}$/u.test(
-            source.topic,
-          ),
-      )
-    )
-      return "Topics are optional: use up to 60 letters, numbers, spaces, underscores, dots or hyphens, starting with a letter or number; reserved names are not allowed.";
     for (const source of draft.sources) {
       try {
         const url = new URL(source.url);
@@ -677,7 +501,11 @@ export function mount(root = document, options = {}) {
     if (state.connected) return;
     load();
   }
-  $(".wordmark", root).addEventListener("click", closeReader);
+  for (const id of ["refresh", "settings"]) {
+    const control = $("#" + id, root);
+    control.replaceChildren(createIcon(root, id));
+    control.title = control.getAttribute("aria-label");
+  }
   $("#refresh", root).addEventListener("click", refresh);
   $("#stop", root).addEventListener("click", stop);
   $("#settings", root).addEventListener("click", openSettings);
@@ -721,7 +549,6 @@ export function mount(root = document, options = {}) {
     openSettings,
     destroy() {
       state.stopped = true;
-      readerGeneration++;
       sourceEditor.destroy();
       timers.clearInterval(state.timer);
       root.removeEventListener("visibilitychange", poll);
