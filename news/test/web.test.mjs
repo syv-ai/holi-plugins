@@ -255,7 +255,16 @@ test("reconnect polls status without launching a run, and failed cancellation st
   h.app.destroy();
 });
 
-test("preference conflict preserves the draft and offers a reload", async (t) => {
+test("source-name-only diagnostics do not add a settings warning box", async (t) => {
+  const initial = snapshot();
+  initial.warnings = ["Example", "Example:"];
+  const h = harness(t, initial);
+  await settle();
+  h.dom.window.document.querySelector("#settings").click();
+  assert.equal(h.dom.window.document.querySelector("#settings-issues").hidden, true);
+});
+
+test("preference conflict preserves the draft until settings are reopened", async (t) => {
   const h = harness(t);
   await new Promise((resolve) => setImmediate(resolve));
   h.dom.window.document.querySelector("#settings").click();
@@ -267,8 +276,6 @@ test("preference conflict preserves the draft and offers a reload", async (t) =>
   updated.preferences.revision = "r2";
   updated.preferences.value.editionSize = 7;
   h.update(updated);
-  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
-  await settle();
   h.dom.window.document
     .querySelector("#preferences-form")
     .dispatchEvent(
@@ -281,11 +288,9 @@ test("preference conflict preserves the draft and offers a reload", async (t) =>
     "r1",
   );
   assert.equal(h.dom.window.document.querySelector("#draft-error").hidden, false);
-  assert.equal(
-    h.dom.window.document.querySelector("#reload-preferences").hidden,
-    false,
-  );
-  h.dom.window.document.querySelector("#reload-preferences").click();
+  assert.equal(h.dom.window.document.querySelector("#reload-preferences"), null);
+  h.dom.window.document.querySelector("#close-settings").click();
+  h.dom.window.document.querySelector("#settings").click();
   await settle();
   assert.equal(h.dom.window.document.querySelector("#edition-size").value, "7");
   h.app.destroy();

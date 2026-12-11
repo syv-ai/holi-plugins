@@ -43,7 +43,7 @@
         aria-label="Daily news edition"
         aria-live="polite"
       ></section>
-      <dialog id="settings-dialog" aria-labelledby="settings-title">
+      <dialog id="settings-dialog" aria-labelledby="settings-title" closedby="any">
         <form id="preferences-form">
           <header class="dialog-head">
             <div>
@@ -84,9 +84,7 @@
           </div>
           <p id="draft-error" class="error" role="alert" hidden></p>
           <div class="dialog-actions">
-            <button id="reload-preferences" type="button" class="quiet" hidden>
-              Reload</button
-            ><button type="submit" class="primary">Save changes</button>
+            <button type="submit" class="primary">Save changes</button>
           </div>
         </form>
       </dialog>

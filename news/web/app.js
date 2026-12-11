@@ -14,7 +14,6 @@ export function mount(root = document, options = {}) {
     stopping: false,
     draftRevision: null,
     draft: null,
-    conflict: false,
     timer: null,
     stopped: false,
   };
@@ -376,10 +375,8 @@ export function mount(root = document, options = {}) {
   function handleError(error) {
     state.connected = error.code !== "UNAVAILABLE";
     if (error.code === "CONFLICT") {
-      state.conflict = true;
-      $("#reload-preferences", root).hidden = false;
       $("#draft-error", root).textContent =
-        "Preferences changed elsewhere. Your draft is preserved; reload saved preferences before saving again.";
+        "Preferences changed elsewhere. Your draft is preserved. Close and reopen settings to load the latest version before saving again.";
       $("#draft-error", root).hidden = false;
     } else notice(error.message || "The operation failed. Try again.", true);
     render();
@@ -388,8 +385,6 @@ export function mount(root = document, options = {}) {
   function openSettings() {
     state.draft = structuredClone(state.snapshot.preferences.value);
     state.draftRevision = state.snapshot.preferences.revision;
-    state.conflict = false;
-    $("#reload-preferences", root).hidden = false;
     $("#draft-error", root).hidden = true;
     renderSettings();
     if (!dialog.open) {
@@ -423,7 +418,14 @@ export function mount(root = document, options = {}) {
         ),
       );
     });
-    const issues = [...(state.snapshot?.warnings || [])];
+    const issues = [...(state.snapshot?.warnings || [])].filter(
+      (message) =>
+        typeof message === "string" &&
+        message.trim() &&
+        !state.snapshot.preferences.value.sources.some(
+          (source) => source.label.trim() === message.trim().replace(/:$/, "").trim(),
+        ),
+    );
     if (state.snapshot?.preferenceError) issues.unshift(state.snapshot.preferenceError);
     const issueList = $("#settings-warnings", root);
     issueList.replaceChildren(
@@ -486,6 +488,7 @@ export function mount(root = document, options = {}) {
       notice("Preferences saved.");
     } catch (failure) {
       handleError(failure);
+      if (failure.code === "CONFLICT") await load();
     } finally {
       state.busy = false;
       render();
@@ -542,18 +545,6 @@ export function mount(root = document, options = {}) {
   $("#preferences-form", root).addEventListener("submit", savePreferences);
   $("#edition-size", root).addEventListener("input", (event) => {
     if (state.draft) state.draft.editionSize = Number(event.target.value);
-  });
-  $("#reload-preferences", root).addEventListener("click", async () => {
-    try {
-      await call("status", {});
-      state.draft = structuredClone(state.snapshot.preferences.value);
-      state.draftRevision = state.snapshot.preferences.revision;
-      state.conflict = false;
-      $("#draft-error", root).hidden = true;
-      renderSettings();
-    } catch (error) {
-      handleError(error);
-    }
   });
   root.addEventListener("visibilitychange", poll);
   root.defaultView?.addEventListener("online", reconnect);

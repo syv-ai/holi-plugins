@@ -96,8 +96,9 @@ editable files are:
 
 You may edit these files while News is running; preserve the JSON shape and private
 permissions. Every byte change, including whitespace, changes the revision used for
-conflict protection. Reload News before saving if a file changed externally. Invalid
-JSON or schema blocks saves and preparation, retains the process's last-valid
+conflict protection. On a conflict, your draft stays visible; close and reopen settings
+to load the latest saved version before saving again. Invalid JSON or schema blocks
+saves and preparation, retains the process's last-valid
 preferences/feedback, and leaves a valid edition readable. Repair the file and reload.
 Do not manually edit edition, attempt, listing observation, or input/result artifacts.
 Agent-created result files must also have `0600` permissions; unsafe files are rejected
