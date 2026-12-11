@@ -138,7 +138,7 @@ export function createStorage(vault) {
       };
       return await operation({
         read: raw,
-        async replace(name, data, max, beforeRename) {
+        async replace(name, data, max, beforeRename, beforeCommit) {
           child(name);
           if (data.length > max) throw fail("INVALID", "Stored data is too large");
           const temp = `.${randomUUID()}.local.tmp`;
@@ -171,6 +171,7 @@ export function createStorage(vault) {
             file = undefined;
             await raw(name, max);
             await beforeRename?.();
+            beforeCommit?.();
             native.rename(anchor, temp, anchor, name);
             await sync(anchor);
           } finally {

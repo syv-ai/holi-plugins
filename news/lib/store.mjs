@@ -228,18 +228,25 @@ export function createStore(vault) {
     max = maximum(name),
     expected,
     expectedEditionKey,
+    beforeCommit,
   ) {
     const data = Buffer.from(JSON.stringify(value));
     if (data.length > max) throw fail("INVALID", "Stored data is too large");
-    await directory.replace(name, data, max, async () => {
-      if (expected !== undefined && (await revision(directory)) !== expected)
-        throw fail("CONFLICT", "Stored data changed");
-      if (
-        expectedEditionKey !== undefined &&
-        (await editionKey(directory)) !== expectedEditionKey
-      )
-        throw fail("CONFLICT", "Saved edition changed");
-    });
+    await directory.replace(
+      name,
+      data,
+      max,
+      async () => {
+        if (expected !== undefined && (await revision(directory)) !== expected)
+          throw fail("CONFLICT", "Stored data changed");
+        if (
+          expectedEditionKey !== undefined &&
+          (await editionKey(directory)) !== expectedEditionKey
+        )
+          throw fail("CONFLICT", "Saved edition changed");
+      },
+      beforeCommit,
+    );
   }
   async function snapshot(directory) {
     const prefRaw = await raw(directory, "preferences.local.json"),
@@ -440,7 +447,10 @@ export function createStore(vault) {
           at,
         );
       }),
-    mergeCollection: ({ articles, sourceSnapshot, at }, { expectedRevision } = {}) =>
+    mergeCollection: (
+      { articles, sourceSnapshot, at },
+      { expectedRevision, beforeCommit } = {},
+    ) =>
       serialized(() =>
         withDirectory(async (directory) => {
           if (
@@ -477,6 +487,8 @@ export function createStore(vault) {
             pool,
             undefined,
             expectedRevision ?? state.preferences.revision,
+            undefined,
+            beforeCommit,
           );
           return preparePool(pool, state.preferences.value.sources, at);
         }),
@@ -616,7 +628,10 @@ export function createStore(vault) {
           return snapshot(directory);
         }),
       ),
-    writeEdition: (value, { expectedRevision, expectedEditionKey } = {}) =>
+    writeEdition: (
+      value,
+      { expectedRevision, expectedEditionKey, beforeCommit } = {},
+    ) =>
       serialized(() =>
         withDirectory(async (directory) => {
           if (!validEdition(value)) throw fail("INVALID", "Invalid edition");
@@ -633,6 +648,7 @@ export function createStore(vault) {
             undefined,
             expectedRevision,
             expectedEditionKey,
+            beforeCommit,
           );
           return snapshot(directory);
         }),

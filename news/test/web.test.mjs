@@ -63,13 +63,16 @@ function harness(
   const observers = new Set();
   if (intersection)
     dom.window.IntersectionObserver = class {
-      constructor(callback) {
+      constructor(callback, { threshold = 0 } = {}) {
         this.callback = callback;
-        this.targets = new Set();
+        this.thresholds = (Array.isArray(threshold) ? threshold : [threshold]).sort(
+          (a, b) => a - b,
+        );
+        this.targets = new Map();
         observers.add(this);
       }
       observe(target) {
-        this.targets.add(target);
+        if (!this.targets.has(target)) this.targets.set(target, null);
       }
       unobserve(target) {
         this.targets.delete(target);
@@ -163,13 +166,21 @@ function harness(
   t.after(() => app.destroy());
   return {
     dom,
-    intersect(selector, visible = true) {
+    intersect(selector, visible = true, ratio = visible ? 1 : 0) {
       const target = dom.window.document.querySelector(selector);
       for (const observer of observers)
-        if (observer.targets.has(target))
-          observer.callback([
-            { target, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 },
-          ]);
+        if (observer.targets.has(target)) {
+          const previous = observer.targets.get(target);
+          const index = observer.thresholds.filter(
+            (threshold) => threshold <= ratio,
+          ).length;
+          const next = { index, visible };
+          observer.targets.set(target, next);
+          if (!previous || previous.index !== index || previous.visible !== visible)
+            observer.callback([
+              { target, isIntersecting: visible, intersectionRatio: ratio },
+            ]);
+        }
     },
     visibility(value) {
       Object.defineProperty(dom.window.document, "visibilityState", {
@@ -776,4 +787,31 @@ test("without intersection support hidden documents do not visit or expose entir
     h.calls.some((call) => call.url === "/api/exposure"),
     false,
   );
+});
+
+test("edge-only intersections become visits and exposures when positive visibility crosses into view", async (t) => {
+  const h = harness(t);
+  await settle();
+  const visits = () => h.calls.filter((call) => call.url === "/api/visit");
+  const exposures = () => h.calls.filter((call) => call.url === "/api/exposure");
+  h.intersect(".page", true, 0);
+  h.intersect(".lead", true, 0);
+  await settle();
+  assert.equal(visits().length, 0);
+  assert.equal(exposures().length, 0);
+  h.intersect(".page", true, 0.5);
+  await settle();
+  assert.equal(visits().length, 1);
+  assert.equal(exposures().length, 0);
+  h.intersect(".lead", true, 0.5);
+  await settle();
+  assert.deepEqual(
+    exposures().map((call) => call.body.articleIds),
+    [["story-1"]],
+  );
+  h.intersect(".page", true, 0.75);
+  h.intersect(".lead", true, 0.75);
+  await settle();
+  assert.equal(visits().length, 1);
+  assert.equal(exposures().length, 1);
 });

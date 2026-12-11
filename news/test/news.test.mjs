@@ -1335,3 +1335,70 @@ test("invalid visit state preserves the readable edition and original corrupt by
   assert.equal(await readFile(filename, "utf8"), "{");
   assert.equal(f.starts, 0);
 });
+
+for (const cancellation of ["stop", "close"]) {
+  for (const stage of ["pool", "bootstrap", "fallback"]) {
+    test(`${cancellation} cancels a pending ${stage} commit without changing saved evidence`, async (t) => {
+      const f = await fixture(t);
+      if (stage === "fallback") await f.news.collect();
+      const before = await f.store.read();
+      const editionPath = path.join(f.vault, ".holi/news/edition.local.json");
+      const poolPath = path.join(f.vault, ".holi/news/pool.local.json");
+      const bytes = async (file) =>
+        readFile(file).catch((error) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+      const priorEdition = await bytes(editionPath);
+      const priorPool = await bytes(poolPath);
+      const entered = deferred(),
+        release = deferred();
+      const method = stage === "pool" ? "mergeCollection" : "writeEdition";
+      const write = f.store[method];
+      f.store[method] = async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return write(...args);
+      };
+      f.setCollect(async () => ({ articles: [article("late")], warnings: [] }));
+      const work = stage === "fallback" ? f.news.prepare() : f.news.collect();
+      const rejected = assert.rejects(work, { code: "UNAVAILABLE" });
+      await entered.promise;
+      const cancelled = f.news[cancellation]();
+      release.resolve();
+      await Promise.all([cancelled, rejected]);
+      const after = await f.store.read();
+      assert.deepEqual(await bytes(editionPath), priorEdition);
+      assert.equal(after.editionKey, before.editionKey);
+      if (stage === "pool") assert.deepEqual(await bytes(poolPath), priorPool);
+      assert.equal(f.starts, 0);
+    });
+  }
+}
+
+for (const cancellation of ["stop", "close"]) {
+  test(`${cancellation} prevents a pending agent publication from replacing the fallback`, async (t) => {
+    const f = await fixture(t);
+    await f.news.prepare();
+    await f.result();
+    const before = await f.store.read();
+    const file = path.join(f.vault, ".holi/news/edition.local.json");
+    const bytes = await readFile(file);
+    const entered = deferred(),
+      release = deferred();
+    const write = f.store.writeEdition;
+    f.store.writeEdition = async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return write(...args);
+    };
+    const publishing = f.news.snapshot();
+    await entered.promise;
+    const cancelled = f.news[cancellation]();
+    release.resolve();
+    await Promise.all([publishing, cancelled]);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.equal((await f.store.read()).editionKey, before.editionKey);
+    assert.equal(f.starts, 1);
+  });
+}

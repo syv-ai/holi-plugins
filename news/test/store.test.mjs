@@ -593,3 +593,46 @@ test("invalid image alternatives cannot replace a readable edition", async (t) =
     assert.deepEqual((await store.read()).edition, edition);
   }
 });
+
+test("cancellation during the final asynchronous storage check preserves the saved bytes", async (t) => {
+  const { vault } = await fixture();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const withDirectory = createStorage(vault);
+  const saved = Buffer.from("saved evidence");
+  await withDirectory((directory) =>
+    directory.replace("guard.local.json", saved, 1024),
+  );
+  let enter, release;
+  const entered = new Promise((resolve) => {
+    enter = resolve;
+  });
+  const released = new Promise((resolve) => {
+    release = resolve;
+  });
+  const controller = new AbortController();
+  const write = withDirectory((directory) =>
+    directory.replace(
+      "guard.local.json",
+      Buffer.from("late evidence"),
+      1024,
+      async () => {
+        enter();
+        await released;
+      },
+      () => {
+        if (controller.signal.aborted)
+          throw Object.assign(new Error("Cancelled"), { code: "UNAVAILABLE" });
+      },
+    ),
+  );
+  const rejected = assert.rejects(write, { code: "UNAVAILABLE" });
+  await entered;
+  controller.abort();
+  release();
+  await rejected;
+  assert.deepEqual(
+    await withDirectory((directory) => directory.read("guard.local.json", 1024)),
+    saved,
+  );
+  assert.deepEqual(await readdir(path.join(vault, ".holi/news")), ["guard.local.json"]);
+});

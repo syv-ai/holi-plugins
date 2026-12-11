@@ -202,6 +202,11 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
   const ensureOpen = () => {
     if (closed) throw fail("UNAVAILABLE", "News is closed");
   };
+  const ensureCurrent = (generation, signal) => {
+    ensureOpen();
+    if (generation !== preparationGeneration || signal?.aborted)
+      throw fail("UNAVAILABLE", "Preparation was stopped");
+  };
   const pending = (attempt) => attempt && !attempt.retired;
   const startup = serialized(async () => {
     const data = await store.read();
@@ -229,7 +234,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     timer = null;
   }
 
-  async function publish(attempt, selected, input) {
+  async function publish(attempt, selected, input, generation) {
     if (closed) return;
     for (let retry = 0; retry < 3; retry++) {
       const data = await store.read();
@@ -267,6 +272,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           {
             expectedRevision: data.preferences.revision,
             expectedEditionKey: data.editionKey,
+            beforeCommit: () => ensureCurrent(generation),
           },
         );
         return;
@@ -277,6 +283,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
   }
 
   async function reconcile() {
+    const generation = preparationGeneration;
     const data = await store.read(),
       attempt = data.attempt;
     if (closed || !pending(attempt)) {
@@ -367,7 +374,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
             sourceSetup = { ...preview, id: attempt.id, status: "ready" };
           } else {
             const selected = validateResult(result, attempt, input);
-            await publish(attempt, selected, input);
+            await publish(attempt, selected, input, generation);
           }
         } catch (error) {
           if (attempt.purpose === "source-setup")
@@ -554,7 +561,10 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
                 sourceSnapshot: initial.preferences.value.sources,
                 at: now().toISOString(),
               },
-              { expectedRevision: data.preferences.revision },
+              {
+                expectedRevision: data.preferences.revision,
+                beforeCommit: () => ensureCurrent(generation, owned.signal),
+              },
             );
             ensureOpen();
             if (owned.signal.aborted || generation !== preparationGeneration)
@@ -578,6 +588,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
                   {
                     expectedRevision: data.preferences.revision,
                     expectedEditionKey: data.editionKey,
+                    beforeCommit: () => ensureCurrent(generation, owned.signal),
                   },
                 );
             }
@@ -680,6 +691,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
           {
             expectedRevision: data.preferences.revision,
             expectedEditionKey: data.editionKey,
+            beforeCommit: () => ensureCurrent(generation),
           },
         );
         input.fallbackEditionKey = saved.editionKey;

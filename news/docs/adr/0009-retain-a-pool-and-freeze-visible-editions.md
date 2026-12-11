@@ -34,7 +34,12 @@ there is one owned collection and no network fetch inside the mutation queue. Se
 can change during fetching. Merge against current preferences and original source
 provenance with revision checks. Stop and close invalidate the preparation generation,
 abort collection and await it; late responses cannot create an edition or launch an
-agent after cancellation.
+agent after cancellation. Pool merges, bootstrap and explicit fallback writes, and agent
+publication pass synchronous lifecycle assertions through the store to atomic storage.
+Storage runs these assertions immediately before native rename, after awaiting the
+existing revision and edition-key checks; no asynchronous gap may follow the lifecycle
+assertion. Checking only before entering an asynchronous write cannot prevent a pending
+replacement from committing after Stop or Close.
 
 Visit every configured source subject to existing shared budgets: at most 20 sources,
 three workers, 120 candidates per source, a 20 MiB shared response budget, and the

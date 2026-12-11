@@ -30,24 +30,32 @@ export function mount(root = document, options = {}) {
   let exposureQueued = false;
   const visibleCards = new Set();
   const cardIds = new WeakMap();
+  const visibilityThreshold = 0.01;
   const cardObserver = Observer
-    ? new Observer((entries) => {
-        for (const entry of entries) {
-          if (!edition.contains(entry.target)) continue;
-          if (entry.isIntersecting && entry.intersectionRatio > 0)
-            visibleCards.add(entry.target);
-          else visibleCards.delete(entry.target);
-        }
-        queueExposure();
-      })
+    ? new Observer(
+        (entries) => {
+          for (const entry of entries) {
+            if (!edition.contains(entry.target)) continue;
+            if (entry.isIntersecting && entry.intersectionRatio >= visibilityThreshold)
+              visibleCards.add(entry.target);
+            else visibleCards.delete(entry.target);
+          }
+          queueExposure();
+        },
+        { threshold: visibilityThreshold },
+      )
     : null;
   const areaObserver = Observer
-    ? new Observer((entries) => {
-        for (const entry of entries)
-          if (entry.target === area)
-            areaVisible = entry.isIntersecting && entry.intersectionRatio > 0;
-        activate();
-      })
+    ? new Observer(
+        (entries) => {
+          for (const entry of entries)
+            if (entry.target === area)
+              areaVisible =
+                entry.isIntersecting && entry.intersectionRatio >= visibilityThreshold;
+          activate();
+        },
+        { threshold: visibilityThreshold },
+      )
     : null;
 
   function visible() {
