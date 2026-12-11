@@ -3,6 +3,8 @@ import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { publicSourceUrl } from "./sources.mjs";
 import { validSelectors } from "./listings.mjs";
+import { validArticle, validDay as day, validTimestamp as iso } from "./articles.mjs";
+import { recipeKey, preparePool, mergePool, seedPool, validPool } from "./pool.mjs";
 
 const defaults = { sources: [], editionSize: 20 };
 const UUID =
@@ -14,6 +16,8 @@ const limits = {
   "edition.local.json": 524288,
   "attempt.local.json": 65536,
   "listing-seen.local.json": 524288,
+  "pool.local.json": 8 * 1024 * 1024,
+  "visits.local.json": 2 * 1024 * 1024,
 };
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const object = (value) =>
@@ -30,18 +34,6 @@ const legacyTopic = (value) =>
     value,
   );
 const text = (value, max) => typeof value === "string" && value.length <= max;
-const day = (value) =>
-  typeof value === "string" &&
-  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  Number.isFinite(Date.parse(value)) &&
-  new Date(value).toISOString().slice(0, 10) === value;
-const iso = (value) =>
-  text(value, 40) &&
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
-    value,
-  ) &&
-  day(value.slice(0, 10)) &&
-  Number.isFinite(Date.parse(value));
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 
 export function validSource(s, { draft = false, discovery = false } = {}) {
@@ -137,11 +129,13 @@ function validEdition(v) {
     !exact(
       v,
       ["day", "mode", "generatedAt", "stories"],
-      ["sources", "sourceRevision"],
+      ["sources", "sourceRevision", "curationAttemptId"],
     ) ||
     (Object.hasOwn(v, "sources") &&
       !validPreferences({ sources: v.sources, editionSize: 6, topics: {} })) ||
     (Object.hasOwn(v, "sourceRevision") && !digest(v.sourceRevision)) ||
+    (v.curationAttemptId !== undefined &&
+      (typeof v.curationAttemptId !== "string" || !UUID.test(v.curationAttemptId))) ||
     !day(v.day) ||
     !["source", "agent"].includes(v.mode) ||
     !iso(v.generatedAt) ||
@@ -150,59 +144,14 @@ function validEdition(v) {
   )
     return false;
   const ids = new Set();
-  return v.stories.every((s) => {
-    if (
-      !exact(
-        s,
-        ["id", "title", "url", "source", "publishedAt", "excerpt"],
-        ["sourceId", "imageUrl", "imageUrls", "discoveredAt", "topic"],
-      ) ||
-      !text(s.id, 256) ||
-      !s.id ||
-      ids.has(s.id) ||
-      !text(s.title, 300) ||
-      !text(s.source, 100) ||
-      !(s.topic === undefined || s.topic === "" || legacyTopic(s.topic)) ||
-      !text(s.excerpt, 3000) ||
-      !(s.publishedAt === null || iso(s.publishedAt))
-    )
-      return false;
-    if (Object.hasOwn(s, "sourceId")) {
-      if (typeof s.sourceId !== "string" || !UUID.test(s.sourceId)) return false;
-      const owner = v.sources?.find((source) => source.id === s.sourceId);
-      if (!owner || owner.label !== s.source) return false;
+  return v.stories.every((story) => {
+    if (!validArticle(story) || ids.has(story.id)) return false;
+    if (Object.hasOwn(story, "sourceId")) {
+      const owner = v.sources?.find((source) => source.id === story.sourceId);
+      if (!owner || owner.label !== story.source) return false;
     }
-    if (s.discoveredAt !== undefined && !iso(s.discoveredAt)) return false;
-    if (s.imageUrl !== undefined) {
-      try {
-        if (!text(s.imageUrl, 2048)) return false;
-        publicSourceUrl(s.imageUrl);
-      } catch {
-        return false;
-      }
-    }
-    if (s.imageUrls !== undefined) {
-      if (
-        !Array.isArray(s.imageUrls) ||
-        s.imageUrls.length > 24 ||
-        new Set(s.imageUrls).size !== s.imageUrls.length
-      )
-        return false;
-      for (const imageUrl of s.imageUrls) {
-        try {
-          if (!text(imageUrl, 2048)) return false;
-          publicSourceUrl(imageUrl);
-        } catch {
-          return false;
-        }
-      }
-    }
-    ids.add(s.id);
-    try {
-      return text(s.url, 2048) && Boolean(publicSourceUrl(s.url));
-    } catch {
-      return false;
-    }
+    ids.add(story.id);
+    return true;
   });
 }
 function validAttempt(v) {
@@ -268,12 +217,28 @@ export function createStore(vault) {
       .update(feedback ?? "")
       .digest("hex");
   }
-  async function atomic(directory, name, value, max = maximum(name), expected) {
+  async function editionKey(directory) {
+    const data = await raw(directory, "edition.local.json");
+    return data === null ? null : createHash("sha256").update(data).digest("hex");
+  }
+  async function atomic(
+    directory,
+    name,
+    value,
+    max = maximum(name),
+    expected,
+    expectedEditionKey,
+  ) {
     const data = Buffer.from(JSON.stringify(value));
     if (data.length > max) throw fail("INVALID", "Stored data is too large");
     await directory.replace(name, data, max, async () => {
       if (expected !== undefined && (await revision(directory)) !== expected)
         throw fail("CONFLICT", "Stored data changed");
+      if (
+        expectedEditionKey !== undefined &&
+        (await editionKey(directory)) !== expectedEditionKey
+      )
+        throw fail("CONFLICT", "Saved edition changed");
     });
   }
   async function snapshot(directory) {
@@ -304,10 +269,16 @@ export function createStore(vault) {
       preferenceError ||= "Feedback file is invalid";
     }
     let edition = null,
+      savedEditionKey = null,
       attempt = null;
     try {
-      edition = await readFileJson(directory, "edition.local.json", null);
+      const editionRaw = await raw(directory, "edition.local.json");
+      edition = editionRaw === null ? null : JSON.parse(editionRaw);
       if (!validEdition(edition)) throw Error();
+      savedEditionKey =
+        editionRaw === null
+          ? null
+          : createHash("sha256").update(editionRaw).digest("hex");
     } catch {
       edition = null;
       preferenceError ||= "Edition file is invalid";
@@ -329,6 +300,7 @@ export function createStore(vault) {
       preferenceError,
       feedback: structuredClone(lastFeedback),
       edition,
+      editionKey: savedEditionKey,
       attempt,
     };
   }
@@ -338,6 +310,87 @@ export function createStore(vault) {
     if (s.preferences.revision !== expected)
       throw fail("CONFLICT", "Stored data changed");
     return s;
+  }
+  const validListingObservations = (rows) =>
+    Array.isArray(rows) &&
+    rows.length <= 5000 &&
+    rows.every((row) => exact(row, ["key", "at"]) && text(row.key, 100) && iso(row.at));
+  async function loadPool(directory, state, at) {
+    try {
+      const data = await raw(directory, "pool.local.json");
+      if (data !== null) {
+        const stored = JSON.parse(data);
+        if (!validPool(stored, validSource)) throw Error();
+        return stored;
+      }
+      const legacy = await readFileJson(directory, "listing-seen.local.json", []);
+      if (!validListingObservations(legacy)) throw Error();
+      return seedPool(state.edition, legacy, state.preferences.value.sources, at);
+    } catch (error) {
+      throw fail(error.code ?? "INVALID", "Pool data is invalid or unsafe");
+    }
+  }
+  const validVisits = (value) => {
+    if (
+      !exact(value, ["version", "visits", "exposures"]) ||
+      value.version !== 1 ||
+      !Array.isArray(value.visits) ||
+      value.visits.length > 32 ||
+      !Array.isArray(value.exposures) ||
+      value.exposures.length > 5000
+    )
+      return false;
+    const visits = new Set(),
+      articles = new Set();
+    let latest = -Infinity;
+    for (const row of value.visits) {
+      if (
+        !exact(row, ["visitId", "at", "previousVisitAt"]) ||
+        typeof row.visitId !== "string" ||
+        !UUID.test(row.visitId) ||
+        visits.has(row.visitId) ||
+        !iso(row.at) ||
+        Date.parse(row.at) < latest ||
+        !(
+          row.previousVisitAt === null ||
+          (iso(row.previousVisitAt) &&
+            Date.parse(row.previousVisitAt) <= Date.parse(row.at))
+        )
+      )
+        return false;
+      visits.add(row.visitId);
+      latest = Date.parse(row.at);
+    }
+    for (const row of value.exposures) {
+      if (
+        !exact(row, ["articleId", "at"]) ||
+        !text(row.articleId, 256) ||
+        !row.articleId ||
+        !iso(row.at) ||
+        articles.has(row.articleId)
+      )
+        return false;
+      articles.add(row.articleId);
+    }
+    return true;
+  };
+  async function loadVisits(directory) {
+    try {
+      const data = await raw(directory, "visits.local.json");
+      if (data === null) return { version: 1, visits: [], exposures: [] };
+      const value = JSON.parse(data);
+      if (!validVisits(value)) throw Error();
+      return value;
+    } catch (error) {
+      throw fail(error.code ?? "INVALID", "Visit data is invalid or unsafe");
+    }
+  }
+  function recentExposures(exposures, at) {
+    return exposures.filter(
+      (row) =>
+        Date.parse(at) - Date.parse(row.at) < 72 * 3600000 &&
+        Date.parse(row.at) <= Date.parse(at),
+    );
   }
   const api = {
     root: path.join(".holi", "news"),
@@ -376,6 +429,167 @@ export function createStore(vault) {
         }),
       ),
     read: () => withDirectory(snapshot),
+    readPool: ({ at = new Date().toISOString() } = {}) =>
+      withDirectory(async (directory) => {
+        if (!iso(at)) throw fail("INVALID", "Invalid collection time");
+        const state = await snapshot(directory);
+        if (state.preferenceError) throw fail("INVALID", state.preferenceError);
+        return preparePool(
+          await loadPool(directory, state, at),
+          state.preferences.value.sources,
+          at,
+        );
+      }),
+    mergeCollection: ({ articles, sourceSnapshot, at }, { expectedRevision } = {}) =>
+      serialized(() =>
+        withDirectory(async (directory) => {
+          if (
+            !iso(at) ||
+            !Array.isArray(articles) ||
+            !validPreferences({ sources: sourceSnapshot, editionSize: 1 })
+          )
+            throw fail("INVALID", "Invalid collection");
+          const state =
+            expectedRevision === undefined
+              ? await snapshot(directory)
+              : await check(directory, expectedRevision);
+          if (state.preferenceError) throw fail("INVALID", state.preferenceError);
+          const candidates = articles.filter((article) => {
+            const owner = sourceSnapshot.find(
+              (source) =>
+                source.id === article?.sourceId && source.label === article?.source,
+            );
+            if (!owner) return false;
+            if (!validArticle(article))
+              throw fail("INVALID", "Invalid collected article");
+            return true;
+          });
+          const pool = mergePool(
+            await loadPool(directory, state, at),
+            candidates,
+            sourceSnapshot,
+            state.preferences.value.sources,
+            at,
+          );
+          await atomic(
+            directory,
+            "pool.local.json",
+            pool,
+            undefined,
+            expectedRevision ?? state.preferences.revision,
+          );
+          return preparePool(pool, state.preferences.value.sources, at);
+        }),
+      ),
+    beginVisit: (visitId, at) =>
+      serialized(() =>
+        withDirectory(async (directory) => {
+          if (typeof visitId !== "string" || !UUID.test(visitId) || !iso(at))
+            throw fail("INVALID", "Invalid visit");
+          const value = await loadVisits(directory);
+          const existing = value.visits.find((row) => row.visitId === visitId);
+          if (existing) return { visitId, previousVisitAt: existing.previousVisitAt };
+          const previousVisitAt = value.visits.at(-1)?.at ?? null;
+          if (previousVisitAt !== null && Date.parse(at) < Date.parse(previousVisitAt))
+            throw fail("INVALID", "Visit time precedes the latest visit");
+          value.visits.push({ visitId, at, previousVisitAt });
+          value.visits = value.visits.slice(-32);
+          value.exposures = recentExposures(value.exposures, at);
+          await atomic(directory, "visits.local.json", value);
+          return { visitId, previousVisitAt };
+        }),
+      ),
+    readVisitContext: (visitId) =>
+      withDirectory(async (directory) => {
+        const value = await loadVisits(directory);
+        const visit =
+          visitId === undefined
+            ? value.visits.at(-1)
+            : value.visits.find((row) => row.visitId === visitId);
+        if (visitId !== undefined && !visit) throw fail("INVALID", "Unknown visit");
+        return {
+          previousVisitAt: visit?.previousVisitAt ?? null,
+          exposures: recentExposures(value.exposures, new Date().toISOString()),
+        };
+      }),
+    recordExposure: (
+      { visitId, editionKey: expectedEditionKey, articleIds },
+      at,
+      { expectedRevision } = {},
+    ) =>
+      serialized(() =>
+        withDirectory(async (directory) => {
+          if (
+            !iso(at) ||
+            !Array.isArray(articleIds) ||
+            articleIds.length > 120 ||
+            new Set(articleIds).size !== articleIds.length ||
+            articleIds.some((id) => !text(id, 256) || !id)
+          )
+            throw fail("INVALID", "Invalid exposure");
+          const value = await loadVisits(directory);
+          const visit = value.visits.find((row) => row.visitId === visitId);
+          if (!visit || Date.parse(at) < Date.parse(visit.at))
+            throw fail("INVALID", "Unknown visit or invalid exposure time");
+          const state =
+            expectedRevision === undefined
+              ? await snapshot(directory)
+              : await check(directory, expectedRevision);
+          if (state.preferenceError) throw fail("INVALID", state.preferenceError);
+          if (
+            !state.edition ||
+            typeof expectedEditionKey !== "string" ||
+            state.editionKey !== expectedEditionKey
+          )
+            throw fail("CONFLICT", "Saved edition changed");
+          const eligible = new Set(
+            state.edition.stories
+              .filter((story) => {
+                const owner = state.edition.sources?.find(
+                  (source) =>
+                    source.id === story.sourceId && source.label === story.source,
+                );
+                return (
+                  owner &&
+                  state.preferences.value.sources.some(
+                    (source) => recipeKey(source) === recipeKey(owner),
+                  ) &&
+                  !state.feedback.dismissedArticleIds.includes(story.id)
+                );
+              })
+              .map((story) => story.id),
+          );
+          if (articleIds.some((id) => !eligible.has(id)))
+            throw fail("INVALID", "Unknown or ineligible story");
+          const exposures = new Map(
+            recentExposures(value.exposures, at).map((row) => [row.articleId, row]),
+          );
+          for (const articleId of articleIds) {
+            const previous = exposures.get(articleId);
+            if (!previous || Date.parse(at) > Date.parse(previous.at))
+              exposures.set(articleId, { articleId, at });
+          }
+          value.exposures = [...exposures.values()]
+            .sort(
+              (a, b) =>
+                Date.parse(b.at) - Date.parse(a.at) ||
+                a.articleId.localeCompare(b.articleId),
+            )
+            .slice(0, 5000);
+          await atomic(
+            directory,
+            "visits.local.json",
+            value,
+            undefined,
+            expectedRevision ?? state.preferences.revision,
+            expectedEditionKey,
+          );
+          return {
+            previousVisitAt: visit.previousVisitAt,
+            exposures: structuredClone(value.exposures),
+          };
+        }),
+      ),
     writePreferences: (expected, value) =>
       serialized(() =>
         withDirectory(async (directory) => {
@@ -401,17 +615,23 @@ export function createStore(vault) {
           return snapshot(directory);
         }),
       ),
-    writeEdition: (value, { expectedRevision } = {}) =>
+    writeEdition: (value, { expectedRevision, expectedEditionKey } = {}) =>
       serialized(() =>
         withDirectory(async (directory) => {
           if (!validEdition(value)) throw fail("INVALID", "Invalid edition");
           if (expectedRevision !== undefined) await check(directory, expectedRevision);
+          if (
+            expectedEditionKey !== undefined &&
+            (await editionKey(directory)) !== expectedEditionKey
+          )
+            throw fail("CONFLICT", "Saved edition changed");
           await atomic(
             directory,
             "edition.local.json",
             value,
             undefined,
             expectedRevision,
+            expectedEditionKey,
           );
           return snapshot(directory);
         }),
