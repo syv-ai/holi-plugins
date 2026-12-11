@@ -4,6 +4,37 @@ import { request } from "node:http";
 import { once } from "node:events";
 import { createNewsServer } from "../lib/serve.mjs";
 
+test("the source API accepts description-only detection but requires a URL for manual preview", async (t) => {
+  const h = await serve(t);
+  const source = {
+    id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+    url: "",
+    kind: "auto",
+    label: "",
+    topic: "",
+    prompt: "News from Example Radio",
+  };
+  const id = "2269bd09-d4d4-4929-b6e8-17a84a788afb";
+  h.news.detectSource = async (request, requestId) => ({
+    sourceSetup: { id: requestId, status: "running", source: request },
+  });
+  const detected = await call(h.port, {
+    path: "/api/source-detect",
+    body: JSON.stringify({ source, id }),
+  });
+  assert.equal(detected.status, 200);
+  const result = detected.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.value.sourceSetup.status, "running");
+  assert.equal(result.value.sourceSetup.source.prompt, source.prompt);
+  const preview = await call(h.port, {
+    path: "/api/source-preview",
+    body: JSON.stringify({ source }),
+  });
+  assert.equal(preview.json().ok, false);
+  assert.equal(preview.json().code, "INVALID");
+});
+
 function newsFixture(sources = []) {
   let snapshot = {
     preferences: {
@@ -14,7 +45,13 @@ function newsFixture(sources = []) {
     edition: null,
     run: null,
   };
-  const effects = { saved: [], feedback: [], prepared: 0, closed: 0, stopped: 0 };
+  const effects = {
+    saved: [],
+    feedback: [],
+    prepared: 0,
+    closed: 0,
+    stopped: 0,
+  };
   const news = {
     snapshot: async () => structuredClone(snapshot),
     savePreferences: async (value) => {
@@ -102,7 +139,9 @@ async function settle() {
 test("accepts assigned ephemeral Host and exactly matching origin", async (t) => {
   const { port } = await serve(t);
   for (const host of [`localhost:${port}`, `127.0.0.1:${port}`]) {
-    const response = await call(port, { headers: { host, origin: `http://${host}` } });
+    const response = await call(port, {
+      headers: { host, origin: `http://${host}` },
+    });
     assert.equal(response.status, 200);
     assert.equal(response.json().ok, true);
   }
@@ -115,7 +154,12 @@ test("host, origin, preflight and browser request protections prevent all mutati
     { headers: { host: "localhost:0" } },
     { headers: { origin: "null" } },
     { headers: { origin: "https://evil.example" } },
-    { headers: { host: `127.0.0.1:${port}`, origin: `http://localhost:${port}` } },
+    {
+      headers: {
+        host: `127.0.0.1:${port}`,
+        origin: `http://localhost:${port}`,
+      },
+    },
     { headers: { "sec-fetch-site": "cross-site" } },
     {
       method: "OPTIONS",
@@ -143,7 +187,12 @@ test("validates exact fields for every operation before invoking news", async (t
     ["feedback", { revision: "revision", action: "not-interested" }],
     [
       "feedback",
-      { revision: "revision", action: "less-topic", articleId: "story", extra: 1 },
+      {
+        revision: "revision",
+        action: "less-topic",
+        articleId: "story",
+        extra: 1,
+      },
     ],
     ["feedback", { revision: "revision", action: "invented" }],
     ["status", { extra: 1 }],
@@ -174,7 +223,10 @@ test("validates exact fields for every operation before invoking news", async (t
     (
       await call(port, {
         path: "/api/feedback",
-        body: JSON.stringify({ revision: "revision", action: "reset-dismissed" }),
+        body: JSON.stringify({
+          revision: "revision",
+          action: "reset-dismissed",
+        }),
       })
     ).json().ok,
     true,
@@ -208,7 +260,11 @@ test("serves self-only assets with production file iframe compatibility", async 
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /connect-src 'self'/);
   assert.doesNotMatch(csp, /unsafe-inline|https?:|\*/);
-  const unknown = await call(port, { path: "/lib/agent.mjs", method: "GET", body: "" });
+  const unknown = await call(port, {
+    path: "/lib/agent.mjs",
+    method: "GET",
+    body: "",
+  });
   assert.equal(unknown.status, 404);
 });
 
@@ -326,7 +382,11 @@ test("reader and media accept only current non-dismissed edition IDs", async (t)
   fixture.update({
     edition: {
       stories: [
-        { id: "known", title: "A real story", url: "https://example.test/article" },
+        {
+          id: "known",
+          title: "A real story",
+          url: "https://example.test/article",
+        },
         { id: "dismissed", title: "Dismissed" },
       ],
     },
@@ -345,7 +405,10 @@ test("reader and media accept only current non-dismissed edition IDs", async (t)
   ]) {
     assert.equal(
       (
-        await call(fixture.port, { path: "/api/article", body: JSON.stringify(body) })
+        await call(fixture.port, {
+          path: "/api/article",
+          body: JSON.stringify(body),
+        })
       ).json().ok,
       false,
     );
@@ -371,8 +434,13 @@ test("reader and media accept only current non-dismissed edition IDs", async (t)
   assert.match(picture.headers["content-security-policy"], /img-src 'self'/);
   for (const id of ["unknown", "dismissed"])
     assert.equal(
-      (await call(fixture.port, { path: "/media/" + id, method: "GET", body: "" }))
-        .status,
+      (
+        await call(fixture.port, {
+          path: "/media/" + id,
+          method: "GET",
+          body: "",
+        })
+      ).status,
       404,
     );
   assert.equal(
@@ -441,7 +509,11 @@ test("file-backed sidebar navigation can load the shell without opening cross-si
     {
       path: "/",
       method: "GET",
-      headers: { ...headers, "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" },
+      headers: {
+        ...headers,
+        "sec-fetch-mode": "no-cors",
+        "sec-fetch-dest": "image",
+      },
     },
     { path: "/", method: "GET", headers: { ...headers, origin: "null" } },
   ]) {

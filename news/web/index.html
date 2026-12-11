@@ -84,23 +84,24 @@
           <div class="source-setup-grid">
             <div class="source-controls">
               <label class="field"
-                >URL<input
-                  id="source-url"
-                  type="url"
-                  maxlength="2048"
-                  required
-                  placeholder="https://…"
-              /></label>
-              <label class="field"
-                >What would you like to follow? <span class="field-hint">Optional</span
-                ><textarea
+                >What would you like to follow?<textarea
                   id="source-prompt"
                   maxlength="2000"
                   rows="3"
-                  placeholder="New models matching the filters on this page"
+                  placeholder="News from DR, Danmarks Radio"
                 ></textarea>
               </label>
-              <p class="field-hint">Uses your approved agent. May share page text.</p>
+              <label class="field"
+                >URL <span class="field-hint">Optional</span
+                ><input
+                  id="source-url"
+                  type="url"
+                  maxlength="2048"
+                  placeholder="https://…"
+              /></label>
+              <p class="field-hint">
+                Discovery may use your approved agent and web search.
+              </p>
               <button id="source-detect" type="button" class="primary">
                 Detect source
               </button>

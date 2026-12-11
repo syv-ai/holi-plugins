@@ -47,22 +47,63 @@ export function createSourceReader({
         budget,
       );
       let kind = source.kind;
+      let inspectedItems;
       if (detect) {
         if (/html/i.test(first.type)) {
-          const feedUrl = discoverFeed(first.url, first.text);
-          if (feedUrl)
-            first = await fetchText(
-              feedUrl,
-              controller.signal,
-              deadline,
-              deadline,
-              budget,
-            );
-          kind = feedUrl ? "feed" : "listing";
+          const advertised = discoverFeed(first.url, first.text);
+          const candidates = advertised ? [advertised] : [];
+          if (!first.url.search) {
+            for (const name of [
+              "feed",
+              "rss",
+              "rss.xml",
+              "feed.xml",
+              "atom.xml",
+              "index.xml",
+            ]) {
+              const candidate = new URL(first.url);
+              candidate.pathname =
+                (candidate.pathname.endsWith("/")
+                  ? candidate.pathname.slice(0, -1)
+                  : candidate.pathname) +
+                "/" +
+                name;
+              candidates.push(candidate);
+            }
+          }
+          kind = "listing";
+          const seen = new Set([first.url.href]);
+          for (const candidate of candidates) {
+            if (seen.has(candidate.href)) continue;
+            seen.add(candidate.href);
+            try {
+              const feed = await fetchText(
+                candidate,
+                controller.signal,
+                deadline,
+                deadline,
+                budget,
+              );
+              if (/html/i.test(feed.type)) continue;
+              const items = parseFeed(feed.text, feed.url, source);
+              if (!items.length) continue;
+              first = feed;
+              inspectedItems = items;
+              kind = "feed";
+              break;
+            } catch (error) {
+              if (
+                controller.signal.aborted ||
+                now() >= deadline ||
+                budget.bytes >= MAX_TOTAL
+              )
+                throw error;
+            }
+          }
         } else kind = "feed";
       }
       if (kind === "feed") {
-        const items = parseFeed(first.text, first.url, source);
+        const items = inspectedItems ?? parseFeed(first.text, first.url, source);
         if (!items.length) throw new Error("No feed entries found");
         return {
           source: {
@@ -206,7 +247,10 @@ export function createSourceReader({
     const timer = setTimeout(cancel, Math.max(0, sourceDeadline - now()));
     try {
       if (source.kind === "listing") {
-        const result = await inspect(source, { signal: owned.signal, budget: state });
+        const result = await inspect(source, {
+          signal: owned.signal,
+          budget: state,
+        });
         if (!result.items.length)
           throw new Error(
             "Listing rules matched no usable items; review the source preview",

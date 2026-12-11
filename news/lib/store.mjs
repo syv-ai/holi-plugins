@@ -44,7 +44,7 @@ const iso = (value) =>
   Number.isFinite(Date.parse(value));
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 
-export function validSource(s, { draft = false } = {}) {
+export function validSource(s, { draft = false, discovery = false } = {}) {
   if (
     !exact(s, ["id", "url", "kind", "label", "topic"], ["prompt", "selectors"]) ||
     typeof s.id !== "string" ||
@@ -58,6 +58,8 @@ export function validSource(s, { draft = false } = {}) {
     (s.kind === "listing" ? !validSelectors(s.selectors) : s.selectors !== undefined)
   )
     return false;
+  if (draft && discovery && s.kind === "auto" && s.url === "" && s.prompt?.trim())
+    return true;
   try {
     publicSourceUrl(s.url);
     return true;

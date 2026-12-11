@@ -27,24 +27,30 @@ node lib/serve.mjs --vault /path/to/vault --port 43127
 
 ## Add a source
 
-Open **Sources & settings → Add a source**. Paste a public HTTPS URL and optionally say
-what you want to follow. **Detect source** fills the source type, feed URL or XPath
-rules and shows a live preview of real matching items in the same modal. Open **Type &
+Open **Sources & settings → Add a source**. Describe what you want to follow, such as
+“News from DR, Danmarks Radio”, or paste a public HTTPS URL. **Detect source** fills the
+source type, feed URL or XPath rules and previews real matching items. Open **Type &
 parameters** to change the result; edits refresh the preview. **Use source** adds it to
 the settings draft; **Save changes** makes it active.
 
-Detection prefers RSS/Atom feeds, including feeds advertised by HTML pages. Otherwise it
-proposes a web listing with a repeated-item XPath, item-relative title and link rules,
-and optional description, date and image rules. Single-page sources remain available for
-individual documents. For example,
+Detection prefers RSS/Atom feeds. URL detection checks advertised feeds and a bounded
+set of common feed paths beneath the selected page, without adding unrelated unfiltered
+feeds to a URL with query filters. With Holi’s separately approved agent, discovery can
+identify a publisher from a description and actively search its website and the web for
+a suitable feed, even when the page does not advertise one. If no suitable feed is
+found, it proposes editable XPath rules for a real public listing. Single-page sources
+remain available for individual documents. For example,
 `https://huggingface.co/models?pipeline_tag=text-generation&sort=created` can produce
 individual model entries rather than one story for the whole models page.
 
-An optional prompt uses Holi’s separately approved agent for web-listing setup. The
-result must extract real items before it can be saved. If the agent is unavailable,
-automatic detection and manual rules still work, with a notice that the prompt was not
-applied. Feed contents are read as published; a setup prompt is not a continuous
-semantic filter. Saved rules run without an agent on refresh.
+Description-only discovery requires Holi’s approved agent and may send the request and
+source text to its provider and use its normal web-search tools. It keeps native tool
+permission prompts; discovery guidance is not a sandbox. Without agent approval, adding
+a URL, automatic feed detection and manual rules still work. Agent proposals must pass
+the backend’s public-HTTPS checks and extract real items before they can be used. An
+explicit URL keeps agent proposals on the inspected origin; a description-only request
+lets the agent choose the publisher. Feed contents are read as published, not
+continuously filtered by the prompt. Saved rules run without an agent on refresh.
 
 Listings fetch one page, not linked pages or subsequent pagination. Only server-rendered
 HTML is supported: no JavaScript execution, authentication or paywall bypass. Invalid or
@@ -54,7 +60,8 @@ undated items say **First seen**, not an invented publication date. The initial 
 the baseline, and older readable items can remain in finite editions. Observation
 history is bounded to the most recent 5,000 identities, not an unlimited archive.
 
-See [the listing setup decision](docs/adr/0003-preview-configured-source-listings.md).
+See [the listing setup decision](docs/adr/0003-preview-configured-source-listings.md)
+and [the discovery decision](docs/adr/0005-discover-and-verify-source-requests.md).
 
 ## Local data and refresh
 

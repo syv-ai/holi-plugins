@@ -65,13 +65,39 @@ test("URL-first setup fills detected parameters and previews inert real item dat
     /A release <img/,
   );
   assert.equal(h.doc.querySelector("#source-preview-items img"), null);
-  h.doc
-    .querySelector("#source-form")
-    .dispatchEvent(
-      new h.doc.defaultView.Event("submit", { bubbles: true, cancelable: true }),
-    );
+  h.doc.querySelector("#source-form").dispatchEvent(
+    new h.doc.defaultView.Event("submit", {
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
   await settle();
   assert.equal(saved.length, 1);
+  assert.equal(saved[0].url, "https://example.test/feed");
+});
+
+test("a source description alone can produce an editable real-item preview before use", async (t) => {
+  const saved = [];
+  const h = mount(t, async (operation, body) => {
+    assert.equal(operation, "source-detect");
+    assert.equal(body.source.url, "");
+    assert.equal(body.source.prompt, "News from Example Radio");
+    return result(body);
+  });
+  h.editor.open(null, (value) => saved.push(value));
+  h.doc.querySelector("#source-prompt").value = "News from Example Radio";
+  h.doc.querySelector("#source-detect").click();
+  await settle();
+  assert.equal(h.doc.querySelector("#source-url").value, "https://example.test/feed");
+  assert.equal(h.doc.querySelector("#source-use").disabled, false);
+  assert.equal(saved.length, 0);
+  h.doc.querySelector("#source-form").dispatchEvent(
+    new h.doc.defaultView.Event("submit", {
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await settle();
   assert.equal(saved[0].url, "https://example.test/feed");
 });
 

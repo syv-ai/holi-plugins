@@ -243,7 +243,13 @@ function validate(operation, value) {
         ))
     )
       throw fail("Invalid setup identifier");
-    if (!validSource(value.source, { draft: true })) throw fail("Invalid source");
+    if (
+      !validSource(value.source, {
+        draft: true,
+        discovery: operation === "source-detect",
+      })
+    )
+      throw fail("Invalid source");
   } else if (operation === "source-stop") {
     required = ["id"];
     if (

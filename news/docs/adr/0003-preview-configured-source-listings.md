@@ -1,7 +1,9 @@
 # 0003: Preview and save deterministic listing rules
 
-- Status: Accepted
+- Status: Superseded
 - Date: 2026-12-10
+- Superseded by: [0005](0005-discover-and-verify-source-requests.md) for discovery; the
+  listing and preview contracts are retained.
 
 ## Context
 

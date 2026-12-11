@@ -133,8 +133,15 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
     ready = false;
     lastAction = detect ? "detect" : "preview";
     const value = config();
-    if (!$("#source-url").checkValidity() || !value.url) {
-      failure("Enter a public HTTPS URL.");
+    if (
+      (value.url && !$("#source-url").checkValidity()) ||
+      (!value.url && (!detect || !value.prompt))
+    ) {
+      failure(
+        detect
+          ? "Describe the source or add a public HTTPS URL."
+          : "Add a public HTTPS URL to preview these settings.",
+      );
       return;
     }
     if (
@@ -267,7 +274,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       status("Enter a source to preview.");
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
-      $("#source-url").focus();
+      $("#source-prompt").focus();
       const active = getSnapshot()?.sourceSetup;
       if (active?.status === "running") {
         fill(active.source);

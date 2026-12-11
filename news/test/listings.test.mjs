@@ -25,7 +25,9 @@ function reader(pages) {
       const page = pages[url.pathname] || pages.default;
       const stream = Readable.from([Buffer.from(page.body)]);
       stream.statusCode = 200;
-      stream.headers = { "content-type": page.type || "text/html; charset=utf-8" };
+      stream.headers = {
+        "content-type": page.type || "text/html; charset=utf-8",
+      };
       return stream;
     },
   });
@@ -47,6 +49,43 @@ test("URL detection discovers a real feed before proposing listing rules", async
   assert.equal(result.source.kind, "feed");
   assert.equal(result.source.url, "https://example.test/feed");
   assert.equal(result.items[0].title, "A release");
+});
+
+test("URL detection finds an unadvertised publisher feed before listing extraction", async () => {
+  const sources = reader({
+    default: { body: html },
+    "/models/feed": {
+      type: "application/rss+xml",
+      body: "<rss><channel><item><title>A published release</title><link>https://example.test/release</link></item></channel></rss>",
+    },
+  });
+  const result = await sources.inspect(
+    { ...source(), url: "https://example.test/models" },
+    { detect: true },
+  );
+  assert.equal(result.source.kind, "feed");
+  assert.equal(result.source.url, "https://example.test/models/feed");
+  assert.deepEqual(
+    result.items.map((item) => item.title),
+    ["A published release"],
+  );
+});
+
+test("discovery does not replace a filtered listing with an unfiltered feed", async () => {
+  const sources = reader({
+    default: { body: html },
+    "/models/feed": {
+      type: "application/rss+xml",
+      body: "<rss><item><title>Unfiltered entry</title><link>https://example.test/other</link></item></rss>",
+    },
+  });
+  const result = await sources.inspect(source(), { detect: true });
+  assert.equal(result.source.kind, "listing");
+  assert.equal(result.source.url, "https://example.test/models?sort=new");
+  assert.deepEqual(
+    result.items.map((item) => item.title),
+    ["First model", "Second model"],
+  );
 });
 
 test("listing detection pairs each item title and relative link without executing page code", async () => {
@@ -147,13 +186,13 @@ test("listing observations persist across reopen and new arrivals rank ahead wit
   );
 });
 
-async function setupJob(t) {
+async function setupJob(t, { available = true } = {}) {
   const vault = await mkdtemp(path.join(tmpdir(), "news-source-job-"));
   const store = createStore(vault);
   const runs = [];
   let starts = 0;
   const agent = {
-    available: true,
+    available,
     start: async ({ name }) => {
       starts++;
       const run = { id: randomUUID(), provider: "pi", name, state: "running" };
@@ -231,6 +270,60 @@ test("approved source setup validates actual extraction before offering the agen
     result.sourceSetup.items.map((item) => item.title),
     ["Second model"],
   );
+  assert.equal(result.preferences.value.sources.length, 0);
+});
+
+test("prompt-only discovery without agent approval explains the URL fallback without launching", async (t) => {
+  const h = await setupJob(t, { available: false });
+  const result = await h.news.detectSource(
+    { ...h.configured, url: "", prompt: "News from Example Radio" },
+    h.id,
+  );
+  assert.equal(result.sourceSetup.status, "error");
+  assert.match(result.sourceSetup.message, /approved agent/);
+  assert.equal(h.starts(), 0);
+  assert.deepEqual(result.sourceSetup.items, []);
+});
+
+test("prompt-only setup resolves a publisher and previews real items without saving it automatically", async (t) => {
+  const h = await setupJob(t);
+  const starting = await h.news.detectSource(
+    { ...h.configured, url: "", prompt: "Follow releases from Example Models" },
+    h.id,
+  );
+  assert.equal(starting.sourceSetup.status, "running");
+  const reopened = await h.reopen();
+  assert.equal((await reopened.snapshot()).sourceSetup.source.url, "");
+  assert.equal(h.starts(), 1);
+  await h.complete({
+    url: "https://publisher.test/releases",
+    kind: "listing",
+    label: "Example Models",
+    selectors: { items: "//article", title: ".//h2", link: ".//a/@href" },
+  });
+  const result = await reopened.snapshot();
+  assert.equal(result.sourceSetup.status, "ready");
+  assert.equal(result.sourceSetup.source.url, "https://publisher.test/releases");
+  assert.deepEqual(
+    result.sourceSetup.items.map((item) => item.title),
+    ["First model", "Second model"],
+  );
+  assert.equal(result.preferences.value.sources.length, 0);
+});
+
+test("prompt-only discovery cannot turn a private endpoint into a source", async (t) => {
+  const h = await setupJob(t);
+  await h.news.detectSource(
+    { ...h.configured, url: "", prompt: "Find the publisher" },
+    h.id,
+  );
+  await h.complete({
+    url: "https://127.0.0.1/private",
+    kind: "page",
+    label: "Private",
+  });
+  const result = await h.news.snapshot();
+  assert.equal(result.sourceSetup.status, "error");
   assert.equal(result.preferences.value.sources.length, 0);
 });
 
