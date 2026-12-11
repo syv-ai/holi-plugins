@@ -168,11 +168,13 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       if (token !== generation || disposed || !dialog.open) return;
       show(detect ? result.sourceSetup : { ...result, status: "ready" }, token);
     } catch (error) {
-      if (token === generation && error.code === "BUSY") {
+      if (token === generation && ["BUSY", "TOO_LARGE"].includes(error.code)) {
         pendingId = null;
         lock(false);
         failure(
-          "Another collection or approved agent run is active. Finish or stop it before detecting again; you can still edit the parameters.",
+          error.code === "TOO_LARGE"
+            ? "The source exceeds News’s download limits. Try a feed or a smaller listing page."
+            : "Another collection or approved agent run is active. Finish or stop it before detecting again; you can still edit the parameters.",
         );
         return;
       }

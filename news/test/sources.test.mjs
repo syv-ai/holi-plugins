@@ -110,6 +110,26 @@ test("enforces response and candidate limits while retaining partial source fail
   assert.equal(large.warnings.length, 1);
 });
 
+test("accepts ten MiB source HTML during preview and collection", async () => {
+  const prefix = "<title>Large source</title><script>";
+  const suffix = "</script><main><p>Real source text.</p></main>";
+  const body =
+    prefix + "x".repeat(10 * 1024 * 1024 - prefix.length - suffix.length) + suffix;
+  const reader = readerFor(() => response(body, "text/html"));
+  const configured = { ...source, kind: "page" };
+  const preview = await reader.inspect(configured);
+  assert.deepEqual(
+    preview.items.map((item) => item.title),
+    ["Large source"],
+  );
+  const collected = await reader.collect([configured]);
+  assert.deepEqual(
+    collected.articles.map((item) => item.title),
+    ["Large source"],
+  );
+  assert.deepEqual(collected.warnings, []);
+});
+
 test("a configured page contributes exactly its own story, never navigation URLs", async () => {
   const result = await readerFor(() =>
     response(
@@ -281,7 +301,7 @@ test("reads at most twenty configured sources even when feeds have no candidates
 
 test("stops collecting when the shared response byte budget is exhausted", async () => {
   let requested = 0;
-  const page = "<title>Page</title>" + " ".repeat(1024 * 1024 - 19);
+  const page = "<title>Page</title>" + " ".repeat(5 * 1024 * 1024 - 19);
   const result = await readerFor(() => {
     requested++;
     return response(page, "text/html");
@@ -292,8 +312,9 @@ test("stops collecting when the shared response byte budget is exhausted", async
       kind: "page",
     })),
   );
-  assert.ok(requested <= 10);
-  assert.ok(result.articles.length <= 8);
+  assert.ok(requested <= 6);
+  assert.ok(result.articles.length > 0);
+  assert.ok(result.articles.length <= 4);
 });
 
 test("same-label feeds retain their configured UUIDs independently of article URLs", async () => {

@@ -44,6 +44,33 @@ function result(body) {
   };
 }
 
+test("oversized URL detection explains the download limit and can be retried", async (t) => {
+  let oversized = true;
+  const h = mount(t, async (_operation, body) => {
+    if (oversized) {
+      oversized = false;
+      throw Object.assign(new Error("/Users/private token=secret"), {
+        code: "TOO_LARGE",
+      });
+    }
+    return result(body);
+  });
+  h.editor.open(null, () => {});
+  h.doc.querySelector("#source-url").value = "https://example.test/models";
+  h.doc.querySelector("#source-detect").click();
+  await settle();
+  assert.match(h.doc.querySelector("#source-status").textContent, /download limits/i);
+  assert.doesNotMatch(
+    h.doc.querySelector("#source-status").textContent,
+    /private|secret/,
+  );
+  assert.equal(h.doc.querySelector("#source-detect").disabled, false);
+  assert.equal(h.doc.querySelector("#source-use").disabled, true);
+  h.doc.querySelector("#source-retry").click();
+  await settle();
+  assert.equal(h.doc.querySelector("#source-use").disabled, false);
+});
+
 test("URL-first setup fills detected parameters and previews inert real item data before use", async (t) => {
   const saved = [];
   const h = mount(t, async (operation, body) => {

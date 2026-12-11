@@ -335,7 +335,9 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
               ...sourceSetup,
               status: "error",
               message:
-                "The proposed rules could not be validated. Edit the parameters and refresh the preview.",
+                error.code === "TOO_LARGE"
+                  ? "The source exceeds News’s download limits. Try a feed or a smaller listing page."
+                  : "The proposed rules could not be validated. Edit the parameters and refresh the preview.",
             };
           warn(`Agent result rejected: ${error.message}`);
         }
@@ -571,7 +573,8 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
         ...(includeSample && result.sample ? { sample: result.sample } : {}),
       };
     } catch (error) {
-      if (["INVALID", "BUSY", "UNAVAILABLE"].includes(error.code)) throw error;
+      if (["INVALID", "BUSY", "UNAVAILABLE", "TOO_LARGE"].includes(error.code))
+        throw error;
       throw fail("UNAVAILABLE", "Source preview unavailable");
     } finally {
       inspections.delete(controller);

@@ -186,7 +186,7 @@ test("listing observations persist across reopen and new arrivals rank ahead wit
   );
 });
 
-async function setupJob(t, { available = true } = {}) {
+async function setupJob(t, { available = true, body = html } = {}) {
   const vault = await mkdtemp(path.join(tmpdir(), "news-source-job-"));
   const store = createStore(vault);
   const runs = [];
@@ -206,7 +206,7 @@ async function setupJob(t, { available = true } = {}) {
       return { ...run };
     },
   };
-  const sources = reader({ default: { body: html } });
+  const sources = reader({ default: { body } });
   let news = createNews({ store, sources, agent });
   t.after(async () => {
     await news.close();
@@ -271,6 +271,77 @@ test("approved source setup validates actual extraction before offering the agen
     ["Second model"],
   );
   assert.equal(result.preferences.value.sources.length, 0);
+});
+
+test("source setup previews server-rendered listings above one MiB for each discovery input form", async (t) => {
+  const url = "https://huggingface.co/models?language=da&sort=created";
+  const prompt = "New Danish models from Hugging Face Hub";
+  const body =
+    '<script type="application/json">"' +
+    "x".repeat(1154506) +
+    '"</script><main><article class="overview-card-wrapper"><a href="/org/danish-one"><h4>Danish model one</h4></a></article><article class="overview-card-wrapper"><a href="/org/danish-two"><h4>Danish model two</h4></a></article></main>';
+  for (const [name, draft] of [
+    ["description only", { url: "", prompt }],
+    ["URL in description", { url: "", prompt: prompt + ", using " + url }],
+    ["separate URL", { url, prompt }],
+  ]) {
+    await t.test(name, async (t) => {
+      const h = await setupJob(t, { body });
+      await h.news.detectSource({ ...h.configured, ...draft }, h.id);
+      await h.complete({
+        url,
+        kind: "listing",
+        label: "Hugging Face · Danish models",
+        selectors: {
+          items:
+            "//article[contains(concat(' ', normalize-space(@class), ' '), ' overview-card-wrapper ')][.//h4]",
+          title: ".//h4",
+          link: "./a/@href",
+        },
+      });
+      const result = await h.news.snapshot();
+      assert.equal(result.sourceSetup.status, "ready");
+      assert.equal(result.sourceSetup.source.url, url);
+      assert.deepEqual(
+        result.sourceSetup.items.map(({ title, url }) => [title, url]),
+        [
+          ["Danish model one", "https://huggingface.co/org/danish-one"],
+          ["Danish model two", "https://huggingface.co/org/danish-two"],
+        ],
+      );
+      assert.equal(result.preferences.value.sources.length, 0);
+      const collected = await reader({ default: { body } }).collect([
+        result.sourceSetup.source,
+      ]);
+      assert.deepEqual(
+        collected.articles.map((item) => item.title),
+        ["Danish model one", "Danish model two"],
+      );
+      assert.deepEqual(collected.warnings, []);
+    });
+  }
+});
+
+test("source setup explains download limits rather than blaming valid listing rules", async (t) => {
+  const h = await setupJob(t, { body: " ".repeat(10 * 1024 * 1024) + html });
+  await h.news.detectSource(
+    { ...h.configured, url: "", prompt: "New models from this publisher" },
+    h.id,
+  );
+  await h.complete({
+    url: "https://example.test/models?sort=new",
+    kind: "listing",
+    label: "Models",
+    selectors: { items: "//article", title: ".//h2", link: ".//a/@href" },
+  });
+  const result = await h.news.snapshot();
+  assert.equal(result.sourceSetup.status, "error");
+  assert.match(result.sourceSetup.message, /download limits/i);
+  assert.equal(result.preferences.value.sources.length, 0);
+  await assert.rejects(
+    h.news.detectSource(h.configured, randomUUID()),
+    /download limits/i,
+  );
 });
 
 test("prompt-only discovery without agent approval explains the URL fallback without launching", async (t) => {

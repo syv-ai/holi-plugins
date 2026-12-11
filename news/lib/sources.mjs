@@ -8,7 +8,8 @@ import { runListing, validSelectors } from "./listings.mjs";
 const MAX_SOURCES = 20;
 const MAX_CANDIDATES = 120;
 const MAX_RESPONSE = 1024 * 1024;
-const MAX_TOTAL = 8 * 1024 * 1024;
+const MAX_SOURCE_HTML = 10 * 1024 * 1024;
+const MAX_TOTAL = 20 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const SOURCE_MS = 10_000;
 const TOTAL_MS = 60_000;
@@ -368,7 +369,11 @@ export function createSourceReader({
       }
       const text = await readBody(
         response,
-        kind === "image" ? 2 * MAX_RESPONSE : MAX_RESPONSE,
+        kind === "source" && type.toLowerCase().startsWith("text/html")
+          ? MAX_SOURCE_HTML
+          : kind === "image"
+            ? 2 * MAX_RESPONSE
+            : MAX_RESPONSE,
         signal,
         state,
         kind === "image",
@@ -475,7 +480,9 @@ async function readBody(response, limit, signal, state, binary = false) {
       state.bytes += chunk.length;
       if (size > limit || state.bytes > MAX_TOTAL) {
         response.destroy?.();
-        throw new Error("Source response too large");
+        throw Object.assign(new Error("Source exceeds the download limits"), {
+          code: "TOO_LARGE",
+        });
       }
       chunks.push(chunk);
     }

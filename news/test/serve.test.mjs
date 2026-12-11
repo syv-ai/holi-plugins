@@ -35,6 +35,30 @@ test("the source API accepts description-only detection but requires a URL for m
   assert.equal(preview.json().code, "INVALID");
 });
 
+test("source preview exposes download-limit guidance without leaking the underlying error", async (t) => {
+  const h = await serve(t);
+  h.news.previewSource = async () => {
+    throw Object.assign(new Error("/Users/private token=secret"), {
+      code: "TOO_LARGE",
+    });
+  };
+  const response = await call(h.port, {
+    path: "/api/source-preview",
+    body: JSON.stringify({
+      source: {
+        id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+        url: "https://example.test/models",
+        kind: "auto",
+        label: "Models",
+        topic: "",
+      },
+    }),
+  });
+  assert.equal(response.json().ok, false);
+  assert.match(response.json().message, /download limits/i);
+  assert.doesNotMatch(response.text, /Users|private|secret/);
+});
+
 function newsFixture(sources = []) {
   let snapshot = {
     preferences: {

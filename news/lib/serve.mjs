@@ -135,9 +135,13 @@ export function createNewsServer({
             else value = await news.stop();
             return send(200, { ok: true, value });
           } catch (error) {
-            const code = ["INVALID", "CONFLICT", "BUSY", "UNAVAILABLE"].includes(
-              error?.code,
-            )
+            const code = [
+              "INVALID",
+              "CONFLICT",
+              "BUSY",
+              "UNAVAILABLE",
+              "TOO_LARGE",
+            ].includes(error?.code)
               ? error.code
               : "INTERNAL";
             const messages = {
@@ -145,6 +149,8 @@ export function createNewsServer({
               CONFLICT: "Local data changed; reload before saving",
               BUSY: "Preparation already running",
               UNAVAILABLE: "Operation unavailable",
+              TOO_LARGE:
+                "The source exceeds News’s download limits. Try a feed or a smaller listing page.",
               INTERNAL: "Operation failed",
             };
             return send(200, { ok: false, code, message: messages[code] });

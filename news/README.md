@@ -52,6 +52,8 @@ explicit URL keeps agent proposals on the inspected origin; a description-only r
 lets the agent choose the publisher. Feed contents are read as published, not
 continuously filtered by the prompt. Saved rules run without an agent on refresh.
 
+Source HTML is bounded to 10 MiB per response, feeds to 1 MiB, and the shared download
+budget to 20 MiB. Oversized sources report the download limit rather than invalid rules.
 Listings fetch one page, not linked pages or subsequent pagination. Only server-rendered
 HTML is supported: no JavaScript execution, authentication or paywall bypass. Invalid or
 empty selections show errors instead of looking like a successful empty refresh. New
