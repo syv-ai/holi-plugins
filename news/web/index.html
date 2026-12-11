@@ -37,16 +37,15 @@
         <form id="preferences-form">
           <header class="dialog-head">
             <div>
-              <p class="kicker">YOUR EDITION</p>
               <h2 id="settings-title">Sources &amp; settings</h2>
             </div>
             <button
               id="close-settings"
               type="button"
-              class="quiet"
+              class="quiet icon-close"
               aria-label="Close settings"
             >
-              Close
+              <span aria-hidden="true">×</span>
             </button>
           </header>
           <p id="preference-error" class="error" hidden></p>
@@ -58,16 +57,13 @@
           /></label>
           <fieldset>
             <legend>Topic preferences</legend>
-            <p class="field-hint">
-              Hide excludes a topic. Less limits it to one story per edition.
-            </p>
+            <p class="field-hint">Less: one story. Hide: none.</p>
             <div id="topics" class="topics"></div>
           </fieldset>
           <p id="draft-error" class="error" role="alert" hidden></p>
           <div class="dialog-actions">
             <button id="reload-preferences" type="button" class="quiet" hidden>
-              Reload saved preferences</button
-            ><button id="cancel-settings" type="button" class="quiet">Cancel</button
+              Reload</button
             ><button type="submit" class="primary">Save changes</button>
           </div>
         </form>
@@ -76,7 +72,14 @@
         <form id="source-form" class="source-setup">
           <header class="dialog-head">
             <h2 id="source-title">Set up a source</h2>
-            <button id="source-close" type="button" class="quiet">Cancel</button>
+            <button
+              id="source-close"
+              type="button"
+              class="quiet icon-close"
+              aria-label="Close source setup"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
           </header>
           <div class="source-setup-grid">
             <div class="source-controls">
@@ -89,9 +92,7 @@
                   placeholder="https://…"
               /></label>
               <label class="field"
-                >What would you like to follow?
-                <span class="field-hint"
-                  >Optional. Describe the items or filters you want.</span
+                >What would you like to follow? <span class="field-hint">Optional</span
                 ><textarea
                   id="source-prompt"
                   maxlength="2000"
@@ -99,10 +100,7 @@
                   placeholder="New models matching the filters on this page"
                 ></textarea>
               </label>
-              <p class="field-hint">
-                An optional prompt uses your approved Holi agent; page text may be sent
-                to its provider.
-              </p>
+              <p class="field-hint">Uses your approved agent. May share page text.</p>
               <button id="source-detect" type="button" class="primary">
                 Detect source
               </button>
@@ -125,9 +123,7 @@
                 /></label>
                 <div id="source-xpaths" hidden>
                   <p class="field-hint">
-                    Items selects the repeated containers. All other XPath 1.0
-                    expressions are relative to each item. Link and image rules usually
-                    select @href and @src.
+                    Select item containers; other rules are relative to each item.
                   </p>
                   <label class="field"
                     >Items XPath<input
@@ -171,10 +167,8 @@
               aria-label="Source preview"
               aria-live="polite"
             >
-              <h3>Live preview</h3>
-              <p id="source-status" role="status">
-                Add a URL to see real items before saving.
-              </p>
+              <h3>Preview</h3>
+              <p id="source-status" role="status">Enter a source to preview.</p>
               <div id="source-preview-loading" hidden>
                 <span class="skeleton"></span><span class="skeleton short"></span>
               </div>
@@ -185,8 +179,7 @@
             </section>
           </div>
           <div class="dialog-actions">
-            <span class="field-hint">Use source adds it to your settings draft.</span
-            ><button id="source-stop" type="button" class="secondary" hidden>
+            <button id="source-stop" type="button" class="secondary" hidden>
               Stop detection</button
             ><button id="source-use" type="submit" class="primary" disabled>
               Use source

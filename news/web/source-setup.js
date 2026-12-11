@@ -58,7 +58,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
     if (result.status === "running") {
       pendingId = result.id;
       lock(true);
-      status("Your approved agent is configuring this source…", true);
+      status("Finding items…", true);
       timers.clearTimeout(pollTimer);
       pollTimer = timers.setTimeout(async () => {
         try {
@@ -115,8 +115,8 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
                 : "Single page") +
             " · " +
             result.total +
-            " usable items. Showing up to six."
-          : "No usable items matched. Edit the parameters or try another URL."),
+            " items"
+          : "No items found. Adjust the settings."),
     );
     $("#source-retry").hidden = ready;
   }
@@ -149,12 +149,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       value.kind = "auto";
       delete value.selectors;
     }
-    status(
-      detect
-        ? "Detecting the source and fetching real items…"
-        : "Refreshing the preview…",
-      true,
-    );
+    status(detect ? "Finding items…" : "Updating preview…", true);
     $("#source-preview-items").replaceChildren();
     if (detect) pendingId = crypto.randomUUID();
     lock(true);
@@ -193,7 +188,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       pendingId = null;
       lock(false);
       ready = false;
-      status("Detection stopped. You can edit the parameters or try again.");
+      status("Stopped.");
       return true;
     } catch {
       failure(
@@ -231,10 +226,10 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       $("#source-preview-items").replaceChildren();
       $("#source-xpaths").hidden = $("#source-kind").value !== "listing";
       if (element.id === "source-prompt") {
-        status("Prompt changed. Detect again to apply it.");
+        status("Detect again to apply changes.");
         return;
       }
-      status("Preview needs updating.");
+      status("Updating preview…");
       if (config().kind !== "auto") debounce = timers.setTimeout(() => run(false), 700);
     });
   $("#source-form").addEventListener("submit", (event) => {
@@ -269,7 +264,7 @@ export function createSourceEditor(root, { request, getSnapshot = () => null }) 
       $("#source-preview-items").replaceChildren();
       $("#source-parameters").open = Boolean(value);
       lock(false);
-      status("Add a URL to see real items before saving.");
+      status("Enter a source to preview.");
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
       $("#source-url").focus();

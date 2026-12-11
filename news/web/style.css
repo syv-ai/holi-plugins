@@ -1,6 +1,5 @@
 :root {
   color-scheme: light dark;
-  --paper: #fbfaf8;
   --surface: #fff;
   --ink: #252624;
   --muted: #6b6d67;
@@ -19,7 +18,7 @@
 }
 body {
   margin: 0;
-  background: var(--paper);
+  background: transparent;
   color: var(--ink);
 }
 button,
@@ -354,6 +353,19 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 8px;
 }
+.dialog-head {
+  align-items: flex-start;
+}
+.icon-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: 24px;
+  line-height: 1;
+}
 .dialog-head h2 {
   font:
     500 25px Georgia,
@@ -463,7 +475,6 @@ legend {
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #1d1f1d;
     --surface: #252725;
     --ink: #eee;
     --muted: #b3b6af;

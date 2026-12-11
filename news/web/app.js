@@ -351,13 +351,7 @@ export function mount(root = document, options = {}) {
         ),
       );
     if (!snapshot.edition) {
-      edition.append(
-        status(
-          "Your edition is ready when you are.",
-          "No stories yet. Add an RSS feed, blog, or website to begin.",
-          true,
-        ),
-      );
+      edition.append(status("No stories yet", "Add a source to begin.", true));
       return;
     }
     const editionData = snapshot.edition;
@@ -758,7 +752,6 @@ export function mount(root = document, options = {}) {
     else dialog.removeAttribute("open");
   };
   $("#close-settings", root).addEventListener("click", closeDialog);
-  $("#cancel-settings", root).addEventListener("click", closeDialog);
   $("#add-source", root).addEventListener("click", () => {
     if (!state.draft || state.draft.sources.length >= 20) return;
     sourceEditor.open(null, (source) => {
