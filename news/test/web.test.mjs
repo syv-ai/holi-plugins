@@ -32,6 +32,7 @@ const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
   preferenceError: null,
   feedback: { dismissedArticleIds: [] },
   edition: {
+    key: "edition-1",
     day: new Date().toISOString().slice(0, 10),
     mode: "source",
     generatedAt: new Date().toISOString(),
@@ -48,14 +49,41 @@ const snapshot = (stories = [story(1), story(2), story(3), story(4)]) => ({
   feedbackActions: ["not-interested", "less-like", "reset-dismissed"],
 });
 
-function harness(t, initial = snapshot()) {
+function harness(
+  t,
+  initial = snapshot(),
+  { intersection = true, visibility = "visible" } = {},
+) {
   const dom = new JSDOM(html, { url: "http://localhost", pretendToBeVisual: true });
   t.after(() => dom.window.close());
+  Object.defineProperty(dom.window.document, "visibilityState", {
+    configurable: true,
+    value: visibility,
+  });
+  const observers = new Set();
+  if (intersection)
+    dom.window.IntersectionObserver = class {
+      constructor(callback) {
+        this.callback = callback;
+        this.targets = new Set();
+        observers.add(this);
+      }
+      observe(target) {
+        this.targets.add(target);
+      }
+      unobserve(target) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    };
   const calls = [];
   let current = initial;
   let failure = null;
   let finishPrepare = null;
   let deferPrepare = false;
+  const visits = new Map();
   const fetch = async (url, options) => {
     calls.push({ url, options, body: JSON.parse(options.body) });
     const op = url.slice("/api/".length);
@@ -66,11 +94,31 @@ function harness(t, initial = snapshot()) {
         finishPrepare = resolve;
       });
     }
+    let visitAck;
+    if (op === "visit") {
+      const { visitId } = JSON.parse(options.body);
+      if (!visits.has(visitId))
+        visits.set(visitId, {
+          visitId,
+          previousVisitAt: visits.size ? "2026-01-01T00:00:00Z" : null,
+        });
+      visitAck = visits.get(visitId);
+    }
     if (failure) {
       const result = failure;
       failure = null;
       return { status: 409, json: async () => result };
     }
+    if (op === "visit")
+      return { status: 200, json: async () => ({ ok: true, value: visitAck }) };
+    if (op === "exposure")
+      return {
+        status: 200,
+        json: async () => ({
+          ok: true,
+          value: { previousVisitAt: null, exposures: [] },
+        }),
+      };
     if (op === "source-preview")
       return {
         status: 200,
@@ -115,6 +163,21 @@ function harness(t, initial = snapshot()) {
   t.after(() => app.destroy());
   return {
     dom,
+    intersect(selector, visible = true) {
+      const target = dom.window.document.querySelector(selector);
+      for (const observer of observers)
+        if (observer.targets.has(target))
+          observer.callback([
+            { target, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 },
+          ]);
+    },
+    visibility(value) {
+      Object.defineProperty(dom.window.document, "visibilityState", {
+        configurable: true,
+        value,
+      });
+      dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    },
     calls,
     app,
     fail(value) {
@@ -148,7 +211,7 @@ test("edition chrome uses named icons without promotional copy or story counts",
   );
   assert.equal(
     doc.querySelector(".edition-end span").textContent,
-    "You’re all caught up.",
+    "That’s this edition.",
   );
 });
 
@@ -176,7 +239,7 @@ test("finite edition shows a lead, two supporting stories and remaining stories"
   assert.equal(h.dom.window.document.querySelectorAll(".rest .story").length, 1);
   assert.match(
     h.dom.window.document.querySelector(".edition-end").textContent,
-    /You’re all caught up\./,
+    /That’s this edition\./,
   );
   h.app.destroy();
 });
@@ -194,7 +257,7 @@ test("zero and one story editions have useful end states", async (t) => {
   assert.equal(one.dom.window.document.querySelectorAll(".story").length, 1);
   assert.match(
     one.dom.window.document.querySelector(".edition-end").textContent,
-    /You’re all caught up\./,
+    /That’s this edition\./,
   );
   one.app.destroy();
 });
@@ -578,4 +641,139 @@ test("unchanged status polls leave the hint-observed document stable but real ru
   await settle();
   assert.equal(doc.querySelector("#stop").hidden, false);
   assert.equal(doc.querySelector("#stop").disabled, false);
+});
+
+test("only visible activations visit, retry the same UUID, and refresh uses its acknowledgment", async (t) => {
+  const h = harness(t);
+  await settle();
+  const visits = () => h.calls.filter((call) => call.url === "/api/visit");
+  assert.equal(visits().length, 0);
+  h.visibility("hidden");
+  h.intersect(".page");
+  h.intersect(".lead");
+  await settle();
+  assert.equal(visits().length, 0);
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/exposure"),
+    false,
+  );
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "lost acknowledgment" });
+  h.visibility("visible");
+  await settle();
+  assert.equal(visits().length, 1);
+  const visitId = visits()[0].body.visitId;
+  assert.match(visitId, /^[0-9a-f-]{36}$/i);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(visits().length, 2);
+  assert.equal(visits()[1].body.visitId, visitId);
+  h.intersect(".lead");
+  h.dom.window.dispatchEvent(new h.dom.window.Event("focus"));
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(visits().length, 2);
+  await h.app.refresh();
+  assert.deepEqual(h.calls.find((call) => call.url === "/api/prepare").body, {
+    visitId,
+  });
+  h.intersect(".page", false);
+  h.intersect(".page", true);
+  await settle();
+  assert.equal(visits().length, 3);
+  assert.notEqual(visits()[2].body.visitId, visitId);
+  h.app.destroy();
+  h.intersect(".page", false);
+  h.intersect(".page", true);
+  await settle();
+  assert.equal(visits().length, 3);
+});
+
+test("exposures batch only intersecting cards, remain in the visit across editions, and leave the DOM stable", async (t) => {
+  const h = harness(t);
+  await settle();
+  const doc = h.dom.window.document;
+  const lead = doc.querySelector(".lead");
+  const picture = lead.querySelector("img");
+  const exposures = () => h.calls.filter((call) => call.url === "/api/exposure");
+  h.intersect(".page");
+  await settle();
+  assert.equal(exposures().length, 0);
+  h.intersect(".lead");
+  h.intersect(".supporting .story");
+  await settle();
+  const visitId = h.calls.find((call) => call.url === "/api/visit").body.visitId;
+  assert.deepEqual(exposures()[0].body, {
+    visitId,
+    editionKey: "edition-1",
+    articleIds: ["story-1", "story-2"],
+  });
+  assert.equal(doc.querySelector(".lead"), lead);
+  assert.equal(doc.querySelector(".lead img"), picture);
+  const updated = snapshot();
+  updated.edition.key = "edition-2";
+  updated.edition.generatedAt = "2026-01-02T00:00:00Z";
+  updated.collection = { at: "2026-01-02T00:00:00Z" };
+  h.update(updated);
+  h.fail({ ok: false, code: "CONFLICT", message: "stale edition" });
+  h.intersect(".rest .story");
+  await settle();
+  doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(doc.querySelector(".lead"), lead);
+  assert.equal(doc.querySelector(".lead img"), picture);
+  const latest = exposures().at(-1).body;
+  assert.equal(latest.visitId, visitId);
+  assert.equal(latest.editionKey, "edition-2");
+  assert.deepEqual(
+    new Set(latest.articleIds),
+    new Set(["story-1", "story-2", "story-4"]),
+  );
+  assert.equal(h.calls.filter((call) => call.url === "/api/visit").length, 1);
+  h.visibility("hidden");
+  const count = exposures().length;
+  h.intersect(".supporting .story:nth-child(2)");
+  await settle();
+  assert.equal(exposures().length, count);
+});
+
+test("refresh does not curate with an unacknowledged visible visit", async (t) => {
+  const h = harness(t);
+  await settle();
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "acknowledgment lost" });
+  h.intersect(".page");
+  await settle();
+  h.fail({ ok: false, code: "UNAVAILABLE", message: "still offline" });
+  await h.app.refresh();
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/prepare"),
+    false,
+  );
+  await h.app.refresh();
+  const visits = h.calls.filter((call) => call.url === "/api/visit");
+  assert.equal(visits.length, 3);
+  assert.equal(new Set(visits.map((call) => call.body.visitId)).size, 1);
+  assert.deepEqual(
+    h.calls.find((call) => call.url === "/api/prepare").body,
+    visits[0].body,
+  );
+});
+
+test("without intersection support hidden documents do not visit or expose entire editions", async (t) => {
+  const h = harness(t, snapshot(), { intersection: false, visibility: "hidden" });
+  await settle();
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/visit"),
+    false,
+  );
+  h.visibility("visible");
+  await settle();
+  assert.equal(h.calls.filter((call) => call.url === "/api/visit").length, 1);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("scroll"));
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("visibilitychange"));
+  await settle();
+  assert.equal(h.calls.filter((call) => call.url === "/api/visit").length, 1);
+  assert.equal(
+    h.calls.some((call) => call.url === "/api/exposure"),
+    false,
+  );
 });

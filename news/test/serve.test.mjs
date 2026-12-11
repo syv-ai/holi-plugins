@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { once } from "node:events";
 import { createNewsServer } from "../lib/serve.mjs";
+import { createStore } from "../lib/store.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 test("the source API accepts description-only detection but requires a URL for manual preview", async (t) => {
   const h = await serve(t);
@@ -73,11 +77,19 @@ function newsFixture(sources = []) {
     saved: [],
     feedback: [],
     prepared: 0,
+    collected: 0,
+    visits: [],
+    exposures: [],
+    preparations: [],
     closed: 0,
     stopped: 0,
   };
   const news = {
     snapshot: async () => structuredClone(snapshot),
+    collect: async () => {
+      effects.collected++;
+      return structuredClone(snapshot);
+    },
     savePreferences: async (value) => {
       effects.saved.push(value);
       return structuredClone(snapshot);
@@ -86,7 +98,16 @@ function newsFixture(sources = []) {
       effects.feedback.push(value);
       return structuredClone(snapshot);
     },
-    prepare: async () => {
+    visit: async (value) => {
+      effects.visits.push(value);
+      return { visitId: value.visitId, previousVisitAt: null };
+    },
+    expose: async (value) => {
+      effects.exposures.push(value);
+      return { previousVisitAt: null, exposures: [] };
+    },
+    prepare: async (value = {}) => {
+      effects.preparations.push(value);
       effects.prepared++;
       snapshot.edition = { day: "2026-01-01", stories: [] };
       return structuredClone(snapshot);
@@ -315,36 +336,58 @@ test("never discloses paths or credentials in failures, including tagged errors"
   }
 });
 
-test("prepares once on startup and local day rollover, never on status polling", async (t) => {
-  let date = new Date(2026, 0, 1, 23, 59);
+test("collects on listening and thirty minutes after completion without preparing", async (t) => {
   let tick;
+  let delay;
+  let release;
+  let collections = 0;
   let cleared = 0;
-  const fixture = newsFixture([{ id: "configured" }]);
+  let scheduled = 0;
+  const fixture = newsFixture();
+  fixture.news.collect = async () => {
+    collections++;
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+    if (collections === 2) throw Error("collection failed");
+  };
   const { server, port } = await serve(t, {
     news: fixture.news,
-    now: () => date,
-    setTimer: (callback) => {
+    setTimer: (callback, ms) => {
+      scheduled++;
       tick = callback;
+      delay = ms;
       return 42;
     },
     clearTimer: () => {
       cleared++;
     },
   });
+  assert.equal(collections, 1);
+  assert.equal(tick, undefined);
+  await call(port);
+  await call(port);
+  assert.equal(collections, 1);
+  release();
   await settle();
-  assert.equal(fixture.effects.prepared, 1);
-  await call(port);
-  await call(port);
-  assert.equal(fixture.effects.prepared, 1);
-  date = new Date(2026, 0, 2, 0, 0);
+  assert.equal(delay, 30 * 60 * 1000);
+  const run = tick();
   await tick();
-  assert.equal(fixture.effects.prepared, 2);
-  await tick();
-  assert.equal(fixture.effects.prepared, 2);
+  assert.equal(collections, 2);
+  release();
+  await run;
+  assert.equal(delay, 30 * 60 * 1000);
+  assert.equal(fixture.effects.prepared, 0);
+  const closingRun = tick();
   await new Promise((resolve) => server.close(resolve));
+  const schedulesBeforeClose = scheduled;
+  release();
+  await closingRun;
+  assert.equal(scheduled, schedulesBeforeClose);
+  await tick();
+  assert.equal(collections, 3);
   assert.ok(cleared > 0);
   assert.equal(fixture.effects.closed, 1);
-  assert.equal(fixture.effects.stopped, 0);
 });
 
 test("does not auto-prepare existing daily editions or empty source lists", async (t) => {
@@ -577,4 +620,143 @@ test("host-provided Vim hints load as a self-only asset without an iframe capabi
       .status,
     404,
   );
+});
+
+test("visit, exposure and contextual preparation have strict bounded HTTP contracts", async (t) => {
+  const h = await serve(t);
+  const visitId = "2269bd09-d4d4-4929-b6e8-17a84a788afb";
+  const exposure = {
+    visitId,
+    editionKey: "opaque-edition",
+    articleIds: ["story-1", "story-2"],
+  };
+  const post = (operation, body) =>
+    call(h.port, { path: `/api/${operation}`, body: JSON.stringify(body) });
+  for (const [operation, body] of [
+    ["visit", {}],
+    ["visit", { visitId: "not-a-uuid" }],
+    ["visit", { visitId, at: "2026-01-01T00:00:00Z" }],
+    ["prepare", { visitId: null }],
+    ["prepare", { visitId: "bad" }],
+    ["exposure", { ...exposure, articleIds: ["a", "a"] }],
+    [
+      "exposure",
+      { ...exposure, articleIds: Array.from({ length: 121 }, (_, i) => String(i)) },
+    ],
+    ["exposure", { ...exposure, articleIds: [""] }],
+    ["exposure", { ...exposure, articleIds: ["x".repeat(257)] }],
+    ["exposure", { ...exposure, editionKey: "" }],
+    ["exposure", { ...exposure, editionKey: "x".repeat(257) }],
+    ["exposure", { ...exposure, visitId: "bad" }],
+    ["exposure", { ...exposure, at: "2026-01-01T00:00:00Z" }],
+  ])
+    assert.equal((await post(operation, body)).json().code, "INVALID");
+  assert.deepEqual(h.effects.visits, []);
+  assert.deepEqual(h.effects.exposures, []);
+  assert.equal(h.effects.prepared, 0);
+  await call(h.port);
+  assert.deepEqual(h.effects.visits, []);
+  const visited = (await post("visit", { visitId })).json();
+  assert.deepEqual(visited, { ok: true, value: { visitId, previousVisitAt: null } });
+  assert.equal((await post("exposure", exposure)).json().ok, true);
+  assert.equal((await post("prepare", { visitId })).json().ok, true);
+  assert.deepEqual(h.effects.visits, [{ visitId }]);
+  assert.deepEqual(h.effects.exposures, [exposure]);
+  assert.deepEqual(h.effects.preparations, [{ visitId }]);
+  h.news.expose = async () => {
+    throw Object.assign(Error("/private/secret"), { code: "CONFLICT" });
+  };
+  const stale = await post("exposure", exposure);
+  assert.equal(stale.json().code, "CONFLICT");
+  assert.doesNotMatch(stale.text, /private|secret/);
+});
+
+test("HTTP visit retries preserve the previous visible cutoff and stale editions cannot record exposure in a native vault", async (t) => {
+  const vault = await mkdtemp(path.join(tmpdir(), "news-http-visits-"));
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const store = createStore(vault);
+  const source = {
+    id: "7137eac5-d99c-4c80-a207-32e56ca42cb5",
+    url: "https://example.test/feed",
+    kind: "feed",
+    label: "Example",
+  };
+  const initial = await store.read();
+  await store.writePreferences(initial.preferences.revision, {
+    sources: [source],
+    editionSize: 6,
+  });
+  const article = {
+    id: "story-1",
+    title: "A development",
+    url: "https://example.test/story",
+    source: "Example",
+    sourceId: source.id,
+    publishedAt: "2026-01-01T10:00:00Z",
+    excerpt: "Reported evidence.",
+  };
+  const edition = {
+    day: "2026-01-01",
+    mode: "source",
+    generatedAt: "2026-01-01T12:00:00Z",
+    sources: [source],
+    stories: [article],
+  };
+  await store.writeEdition(edition);
+  const firstAt = new Date(Date.now() - 24 * 3600000).toISOString();
+  let at = firstAt;
+  const snapshot = async () => {
+    const data = await store.read();
+    return {
+      ...data,
+      edition: data.edition && { ...data.edition, key: data.editionKey },
+    };
+  };
+  const news = {
+    snapshot,
+    collect: snapshot,
+    visit: ({ visitId }) => store.beginVisit(visitId, at),
+    expose: (value) => store.recordExposure(value, at),
+    close: async () => {},
+  };
+  const h = await serve(t, { news, reader: { image: async () => null, close() {} } });
+  const post = async (operation, body) =>
+    (
+      await call(h.port, { path: `/api/${operation}`, body: JSON.stringify(body) })
+    ).json();
+  const visitId = "2269bd09-d4d4-4929-b6e8-17a84a788afb";
+  const first = await post("visit", { visitId });
+  assert.deepEqual(first.value, { visitId, previousVisitAt: null });
+  const current = (await call(h.port)).json().value;
+  await call(h.port, { path: "/media/story-1", method: "GET", body: "" });
+  at = new Date().toISOString();
+  assert.deepEqual((await post("visit", { visitId })).value, first.value);
+  const nextId = "1467279f-7a8a-4bad-bffd-3e2be481c7f5";
+  assert.deepEqual((await post("visit", { visitId: nextId })).value, {
+    visitId: nextId,
+    previousVisitAt: firstAt,
+  });
+  assert.equal(
+    (
+      await post("exposure", {
+        visitId: nextId,
+        editionKey: current.edition.key,
+        articleIds: [article.id],
+      })
+    ).ok,
+    true,
+  );
+  await store.writeEdition({ ...edition, stories: [{ ...article, id: "story-2" }] });
+  assert.equal(
+    (
+      await post("exposure", {
+        visitId: nextId,
+        editionKey: current.edition.key,
+        articleIds: [article.id],
+      })
+    ).code,
+    "CONFLICT",
+  );
+  const context = await store.readVisitContext(nextId);
+  assert.deepEqual(context.exposures, [{ articleId: article.id, at }]);
 });

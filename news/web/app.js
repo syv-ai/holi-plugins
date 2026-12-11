@@ -18,9 +18,112 @@ export function mount(root = document, options = {}) {
     stopped: false,
   };
   const edition = $("#edition", root);
+  const area = $(".page", root) || edition;
   const dialog = $("#settings-dialog", root);
   const notices = $("#notices", root);
   let editionSignature = null;
+  const view = root.defaultView || globalThis;
+  const Observer = view.IntersectionObserver;
+  let areaVisible = !Observer;
+  let activeVisit = null;
+  let exposureScope = null;
+  let exposureQueued = false;
+  const visibleCards = new Set();
+  const cardIds = new WeakMap();
+  const cardObserver = Observer
+    ? new Observer((entries) => {
+        for (const entry of entries) {
+          if (!edition.contains(entry.target)) continue;
+          if (entry.isIntersecting && entry.intersectionRatio > 0)
+            visibleCards.add(entry.target);
+          else visibleCards.delete(entry.target);
+        }
+        queueExposure();
+      })
+    : null;
+  const areaObserver = Observer
+    ? new Observer((entries) => {
+        for (const entry of entries)
+          if (entry.target === area)
+            areaVisible = entry.isIntersecting && entry.intersectionRatio > 0;
+        activate();
+      })
+    : null;
+
+  function visible() {
+    return !state.stopped && root.visibilityState === "visible" && areaVisible;
+  }
+
+  function activate() {
+    if (!visible()) {
+      activeVisit = null;
+      exposureScope = null;
+      return;
+    }
+    if (!activeVisit)
+      activeVisit = {
+        id: view.crypto.randomUUID(),
+        acknowledged: false,
+        pending: null,
+      };
+    acknowledgeVisit(activeVisit);
+    queueExposure();
+  }
+
+  function acknowledgeVisit(visit) {
+    if (visit.acknowledged) return Promise.resolve(true);
+    if (visit.pending) return visit.pending;
+    visit.pending = call("visit", { visitId: visit.id })
+      .then((ack) => {
+        visit.acknowledged = ack.visitId === visit.id;
+        if (activeVisit === visit && visit.acknowledged) queueExposure();
+        return visit.acknowledged;
+      })
+      .catch(() => false)
+      .finally(() => {
+        visit.pending = null;
+      });
+    return visit.pending;
+  }
+
+  function queueExposure() {
+    if (exposureQueued || state.stopped) return;
+    exposureQueued = true;
+    queueMicrotask(() => {
+      exposureQueued = false;
+      exposeVisible();
+    });
+  }
+
+  async function exposeVisible() {
+    const visit = activeVisit;
+    const key = state.snapshot?.edition?.key;
+    if (!visible() || !visit?.acknowledged || !key) return;
+    if (exposureScope?.visit !== visit || exposureScope?.key !== key)
+      exposureScope = { visit, key, sent: new Set(), pending: false };
+    const scope = exposureScope;
+    if (scope.pending) return;
+    const ids = [
+      ...new Set(
+        [...visibleCards]
+          .filter((card) => edition.contains(card))
+          .map((card) => cardIds.get(card))
+          .filter((id) => id && !scope.sent.has(id)),
+      ),
+    ].slice(0, 120);
+    if (!ids.length) return;
+    scope.pending = true;
+    let succeeded = false;
+    try {
+      await call("exposure", { visitId: visit.id, editionKey: key, articleIds: ids });
+      for (const id of ids) scope.sent.add(id);
+      succeeded = true;
+    } catch {
+    } finally {
+      scope.pending = false;
+      if (succeeded && exposureScope === scope) queueExposure();
+    }
+  }
   const sourceEditor = createSourceEditor(root, {
     getSnapshot: () => state.snapshot,
     request: async (operation, body = {}) => {
@@ -59,7 +162,8 @@ export function mount(root = document, options = {}) {
       error.code = result?.code || "UNAVAILABLE";
       throw error;
     }
-    if (op !== "source-preview") state.snapshot = result.value;
+    if (!["source-preview", "visit", "exposure"].includes(op))
+      state.snapshot = result.value;
     state.connected = true;
     return result.value;
   }
@@ -144,6 +248,7 @@ export function mount(root = document, options = {}) {
   function storyCard(story, lead = false) {
     const card = root.createElement("article");
     card.className = `story${lead ? " lead" : ""}`;
+    cardIds.set(card, story.id);
     const art = articleLink(story);
     art.className = "art";
     art.setAttribute("aria-label", "Read " + story.title);
@@ -216,6 +321,7 @@ export function mount(root = document, options = {}) {
   }
 
   function render() {
+    if (state.stopped) return;
     const snapshot = state.snapshot;
     const refreshing =
       state.preparing ||
@@ -238,10 +344,20 @@ export function mount(root = document, options = {}) {
       const control = $(selector, root);
       if (control[property] !== value) control[property] = value;
     }
-    const { sourceSetup, ...editionSnapshot } = snapshot || {};
-    const signature = JSON.stringify([editionSnapshot, state.busy, state.preparing]);
+    queueExposure();
+    const signature = JSON.stringify([
+      snapshot?.edition && {
+        day: snapshot.edition.day,
+        stories: snapshot.edition.stories,
+      },
+      snapshot?.feedback,
+      snapshot?.run?.error,
+      state.busy,
+    ]);
     if (signature === editionSignature) return;
     editionSignature = signature;
+    cardObserver?.disconnect();
+    visibleCards.clear();
     edition.replaceChildren();
     if (!snapshot) {
       edition.append(status("Connecting to your local News service.", "loading"));
@@ -301,10 +417,11 @@ export function mount(root = document, options = {}) {
     }
     const end = root.createElement("footer");
     end.className = "edition-end";
-    end.append(text("span", "You’re all caught up."));
+    end.append(text("span", "That’s this edition."));
     end.append(button("Reset dismissed stories", resetDismissed, "quiet"));
     wrap.append(end);
     edition.append(wrap);
+    for (const card of edition.querySelectorAll(".story")) cardObserver?.observe(card);
   }
 
   function today() {
@@ -366,7 +483,14 @@ export function mount(root = document, options = {}) {
     notice("");
     render();
     try {
-      await call("prepare", {});
+      const visit = activeVisit;
+      const acknowledged = visit && (await acknowledgeVisit(visit));
+      if (visit && !acknowledged)
+        throw Object.assign(
+          new Error("Could not record this visit. Try Refresh again when connected."),
+          { code: "UNAVAILABLE" },
+        );
+      await call("prepare", acknowledged ? { visitId: visit.id } : {});
       notice("Your edition is up to date.");
     } catch (error) {
       handleError(error);
@@ -528,9 +652,11 @@ export function mount(root = document, options = {}) {
 
   async function poll() {
     if (root.visibilityState === "visible" && !state.stopped) {
+      if (activeVisit) acknowledgeVisit(activeVisit);
       try {
         await call("status", {});
         render();
+        queueExposure();
       } catch {
         state.connected = false;
         render();
@@ -538,7 +664,14 @@ export function mount(root = document, options = {}) {
     }
   }
 
+  function visibilityChanged() {
+    activate();
+    poll();
+  }
+
   function reconnect() {
+    if (activeVisit) acknowledgeVisit(activeVisit);
+    queueExposure();
     if (state.connected) return;
     load();
   }
@@ -566,11 +699,13 @@ export function mount(root = document, options = {}) {
   $("#edition-size", root).addEventListener("input", (event) => {
     if (state.draft) state.draft.editionSize = Number(event.target.value);
   });
-  root.addEventListener("visibilitychange", poll);
+  root.addEventListener("visibilitychange", visibilityChanged);
   root.defaultView?.addEventListener("online", reconnect);
   root.defaultView?.addEventListener("focus", reconnect);
   const timers = root.defaultView || globalThis;
   state.timer = timers.setInterval(poll, 12000);
+  areaObserver?.observe(area);
+  activate();
   load();
   return {
     refresh,
@@ -579,8 +714,12 @@ export function mount(root = document, options = {}) {
     destroy() {
       state.stopped = true;
       sourceEditor.destroy();
+      areaObserver?.disconnect();
+      cardObserver?.disconnect();
+      activeVisit = null;
+      visibleCards.clear();
       timers.clearInterval(state.timer);
-      root.removeEventListener("visibilitychange", poll);
+      root.removeEventListener("visibilitychange", visibilityChanged);
       root.defaultView?.removeEventListener("online", reconnect);
       root.defaultView?.removeEventListener("focus", reconnect);
     },

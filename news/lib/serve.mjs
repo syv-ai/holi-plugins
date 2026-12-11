@@ -21,14 +21,10 @@ const plain = (value) =>
   value !== null &&
   typeof value === "object" &&
   Object.getPrototypeOf(value) === Object.prototype;
-const dayFor = (date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-
 export function createNewsServer({
   news,
   hintBridge = null,
   reader = createReader(),
-  now = () => new Date(),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   allowDevelopmentFrame = false,
@@ -39,7 +35,7 @@ export function createNewsServer({
   const active = new Set();
   let closing = false;
   let timer;
-  let attemptedDay;
+  let collecting = false;
   let closePromise;
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 10_000, keepAliveTimeout: 1000 },
@@ -126,7 +122,9 @@ export function createNewsServer({
             else if (operation === "preferences")
               value = await news.savePreferences(body);
             else if (operation === "feedback") value = await news.feedback(body);
-            else if (operation === "prepare") value = await news.prepare();
+            else if (operation === "prepare") value = await news.prepare(body);
+            else if (operation === "visit") value = await news.visit(body);
+            else if (operation === "exposure") value = await news.expose(body);
             else if (operation === "source-detect")
               value = await news.detectSource(body.source, body.id);
             else if (operation === "source-stop") value = await news.stop(body.id);
@@ -191,38 +189,21 @@ export function createNewsServer({
     if (!story) throw fail("Unknown article");
     return story;
   }
-  async function daily() {
-    if (closing) return;
-    const today = dayFor(now());
-    if (attemptedDay !== today) {
-      attemptedDay = today;
-      try {
-        const snapshot = await news.snapshot();
-        const pending =
-          snapshot.run &&
-          !["completed", "failed", "stopped"].includes(snapshot.run.state);
-        if (
-          !closing &&
-          !pending &&
-          snapshot.edition?.day !== today &&
-          !snapshot.preferenceError &&
-          snapshot.preferences?.value?.sources?.length
-        )
-          await news.prepare();
-      } catch {}
-    }
-    if (!closing) {
-      const date = now();
-      const midnight = new Date(
-        date.getFullYear(),
-        date.getMonth(),
-        date.getDate() + 1,
-      );
-      timer = setTimer(daily, Math.max(1, midnight.getTime() - date.getTime()));
-      timer?.unref?.();
+  async function collect() {
+    if (closing || collecting) return;
+    collecting = true;
+    try {
+      await news.collect();
+    } catch {
+    } finally {
+      collecting = false;
+      if (!closing) {
+        timer = setTimer(collect, 30 * 60 * 1000);
+        timer?.unref?.();
+      }
     }
   }
-  server.once("listening", daily);
+  server.once("listening", collect);
   const originalClose = server.close.bind(server);
   server.close = (callback) => {
     if (!closePromise) {
@@ -251,8 +232,34 @@ function validate(operation, value) {
   if (!plain(value)) throw fail("Invalid body");
   let required;
   let optional = [];
-  if (["status", "prepare", "stop"].includes(operation)) required = [];
-  else if (["source-detect", "source-preview"].includes(operation)) {
+  const uuid = (id) =>
+    typeof id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      id,
+    );
+  if (["status", "stop"].includes(operation)) required = [];
+  else if (["prepare", "visit", "exposure"].includes(operation)) {
+    required = operation === "prepare" ? [] : ["visitId"];
+    if (operation === "prepare") optional = ["visitId"];
+    if (
+      (operation !== "prepare" || Object.hasOwn(value, "visitId")) &&
+      !uuid(value.visitId)
+    )
+      throw fail("Invalid visit");
+    if (operation === "exposure") {
+      required.push("editionKey", "articleIds");
+      if (
+        typeof value.editionKey !== "string" ||
+        !value.editionKey ||
+        value.editionKey.length > 256 ||
+        !Array.isArray(value.articleIds) ||
+        value.articleIds.length > 120 ||
+        new Set(value.articleIds).size !== value.articleIds.length ||
+        value.articleIds.some((id) => typeof id !== "string" || !id || id.length > 256)
+      )
+        throw fail("Invalid exposure");
+    }
+  } else if (["source-detect", "source-preview"].includes(operation)) {
     required = operation === "source-detect" ? ["source", "id"] : ["source"];
     if (
       operation === "source-detect" &&
