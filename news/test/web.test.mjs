@@ -233,6 +233,19 @@ function harness(
   };
 }
 
+test("configured sources offer preparation while waiting for the first automatic edition", async (t) => {
+  const initial = snapshot();
+  initial.edition = null;
+  const h = harness(t, initial);
+  await settle();
+  const action = h.dom.window.document.querySelector("#edition button");
+  assert.ok(action, "the empty edition offers an action");
+  assert.equal(action.textContent, "Refresh edition");
+  action.click();
+  await settle();
+  assert.ok(h.calls.some((call) => call.url === "/api/prepare"));
+});
+
 test("edition chrome uses named icons without promotional copy or story counts", async (t) => {
   const h = harness(t);
   await settle();

@@ -464,7 +464,16 @@ export function mount(root = document, options = {}) {
         ),
       );
     if (!snapshot.edition) {
-      edition.append(status("No stories yet", "Add a source to begin.", true));
+      if (snapshot.preferences.value.sources.length) {
+        const waiting = status(
+          "No edition yet",
+          "Your daily edition is prepared after 6 a.m. You can also refresh now.",
+        );
+        waiting.append(button("Refresh edition", refresh, "primary"));
+        edition.append(waiting);
+      } else {
+        edition.append(status("No stories yet", "Add a source to begin.", true));
+      }
       return;
     }
     const editionData = snapshot.edition;
