@@ -341,3 +341,17 @@ test("same-label feeds retain their configured UUIDs independently of article UR
     ]),
   );
 });
+
+test("preserves ordered RSS media-group thumbnails and Atom image enclosures, not audio", async () => {
+  for (const feed of [
+    '<rss><item><title>Pictures</title><link>/story</link><enclosure type="audio/mpeg" url="/audio.mp3"/><media:group><media:thumbnail url="/first.png"/><media:content type="image/jpeg" url="/second.jpg"/><media:thumbnail url="/first.png"/></media:group></item></rss>',
+    '<feed><entry><title>Pictures</title><link href="/story"/><link rel="enclosure" type="audio/mpeg" href="/audio.mp3"/><link rel="enclosure" type="image/png" href="/first.png"/><link rel="enclosure" type="image/jpeg" href="/second.jpg"/></entry></feed>',
+  ]) {
+    const { articles } = await readerFor(() => response(feed)).collect([source]);
+    assert.equal(articles[0].imageUrl, "https://news.example/first.png");
+    assert.deepEqual(articles[0].imageUrls, [
+      "https://news.example/first.png",
+      "https://news.example/second.jpg",
+    ]);
+  }
+});

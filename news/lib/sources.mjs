@@ -601,21 +601,40 @@ function parseFeed(text, base, source) {
       textOf(content).slice(0, 3000),
       publishedAt,
     );
-    const media = (entry.children ?? []).find(
-      (node) =>
-        ["enclosure", "content", "thumbnail"].includes(
-          node.name?.toLowerCase().split(":").at(-1),
-        ) &&
-        /image\//i.test(node.attribs?.type ?? "") &&
-        (node.attribs?.url || node.attribs?.href),
-    );
-    if (media) {
-      try {
-        result.imageUrl = publicSourceUrl(
-          media.attribs.url ?? media.attribs.href,
-          base,
-        ).href;
-      } catch {}
+    const imageUrls = [];
+    const pending = (entry.children ?? []).slice(0, 256).reverse();
+    let checked = 0;
+    while (pending.length && checked++ < 2000 && imageUrls.length < 24) {
+      const node = pending.pop();
+      const name = node.name?.toLowerCase();
+      const attributes = node.attribs ?? {};
+      const imageType = /^image\//i.test(attributes.type ?? "");
+      if (
+        ((["enclosure", "media:content", "media:thumbnail"].includes(name) &&
+          (imageType || (name === "media:thumbnail" && !attributes.type))) ||
+          (name === "link" &&
+            attributes.rel?.toLowerCase() === "enclosure" &&
+            imageType)) &&
+        (attributes.url || attributes.href)
+      ) {
+        try {
+          const imageUrl = publicSourceUrl(
+            attributes.url ?? attributes.href,
+            base,
+          ).href;
+          if (imageUrl.length <= 2048 && !imageUrls.includes(imageUrl))
+            imageUrls.push(imageUrl);
+        } catch {}
+      }
+      if (name === "media:group")
+        for (const child of (node.children ?? [])
+          .slice(0, 256 - pending.length)
+          .reverse())
+          pending.push(child);
+    }
+    if (imageUrls.length) {
+      result.imageUrl = imageUrls[0];
+      result.imageUrls = imageUrls;
     }
     return [result];
   });

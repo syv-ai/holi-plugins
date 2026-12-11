@@ -554,3 +554,42 @@ test("legacy topic preferences preserve source identity and counts without read-
     editionSize: 36,
   });
 });
+
+test("invalid image alternatives cannot replace a readable edition", async (t) => {
+  const { vault, store } = await fixture();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const edition = {
+    day: "2026-12-11",
+    mode: "source",
+    generatedAt: "2026-12-11T12:00:00Z",
+    stories: [
+      {
+        id: "pictures",
+        title: "Pictures",
+        url: "https://example.test/story",
+        source: "Example",
+        publishedAt: null,
+        excerpt: "",
+        imageUrl: "https://example.test/first.png",
+      },
+    ],
+  };
+  await store.writeEdition(edition);
+  for (const imageUrls of [
+    ["http://example.test/image.png"],
+    ["https://127.0.0.1/image.png"],
+    ["https://user:password@example.test/image.png"],
+    ["https://example.test/image.png", "https://example.test/image.png"],
+    Array.from({ length: 25 }, (_, i) => `https://example.test/${i}.png`),
+    "https://example.test/image.png",
+  ]) {
+    await assert.rejects(
+      store.writeEdition({
+        ...edition,
+        stories: [{ ...edition.stories[0], imageUrls }],
+      }),
+      { code: "INVALID" },
+    );
+    assert.deepEqual((await store.read()).edition, edition);
+  }
+});

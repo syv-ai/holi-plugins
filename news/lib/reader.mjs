@@ -85,8 +85,10 @@ export function createReader({
     image(story) {
       const url = publicSourceUrl(story.url).href;
       return cached(images, url, 16, async () => {
-        const articleImages = story.imageUrl ? [] : (await load(story)).images;
-        const candidates = [...(story.imageUrls ?? []), story.imageUrl, ...articleImages].filter(Boolean);
+        const candidates = imageCandidates(url);
+        candidates.add(story.imageUrl);
+        for (const candidate of (story.imageUrls ?? []).slice(0, 24))
+          candidates.add(candidate);
         const attempt = async (candidate) =>
           schedule(async () => {
             try {
@@ -115,19 +117,24 @@ export function createReader({
               return null;
             }
           });
-        const attempted = new Set();
-        for (const candidate of [...new Set(candidates)].slice(0, 8)) {
-          attempted.add(candidate);
-          const result = await attempt(candidate);
-          if (result) return result;
-        }
-        if (story.imageUrl || story.imageUrls?.length) {
-          for (const candidate of (await load(story)).images.slice(0, 8)) {
-            if (attempted.has(candidate)) continue;
-            attempted.add(candidate);
-            const result = await attempt(candidate);
+        let attempted = 0;
+        const tryCandidates = async () => {
+          while (attempted < candidates.values.length && attempted < 8) {
+            const result = await attempt(candidates.values[attempted++]);
             if (result) return result;
           }
+          return null;
+        };
+        const supplied = await tryCandidates();
+        if (supplied) return supplied;
+        if (attempted < 8) {
+          try {
+            for (const candidate of (await load(story)).images)
+              candidates.add(candidate);
+          } catch {
+            return null;
+          }
+          return tryCandidates();
         }
         return null;
       });
@@ -148,60 +155,93 @@ function extract(html, url) {
   });
   try {
     const document = dom.window.document;
-    const images = [];
-    const addImage = (value) => {
-      if (typeof value !== "string") return;
-      for (const candidate of value.split(",").map((part) => part.trim().split(/\s+/)[0]))
-        if (candidate && images.length < 24 && !images.includes(candidate)) images.push(candidate);
-    };
+    const images = imageCandidates(url);
     for (const meta of document.querySelectorAll(
       'meta[property="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]',
     ))
-      addImage(meta.content);
-    for (const script of document.querySelectorAll(
-      'script[type="application/ld+json"]',
-    )) {
+      images.add(meta.content);
+    let restricted = /^(premium|paid)$/i.test(
+      document.querySelector('meta[property="article:content_tier"]')?.content ?? "",
+    );
+    const roots = [];
+    const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+    if (scripts.length > 32) restricted = true;
+    for (const script of Array.from(scripts).slice(0, 32)) {
       try {
-        const visit = (value) => {
-          if (!value || images.length >= 24) return;
-          if (Array.isArray(value)) return value.forEach(visit);
-          if (typeof value === "object") {
-            const types = [value["@type"]].flat().filter((type) => typeof type === "string");
-            if (types.some((type) => ["Article", "NewsArticle", "BlogPosting"].includes(type.split("/").at(-1)))) {
-              visit(value.image);
-            }
-            if (value && typeof value === "object" && !Array.isArray(value) && value["@type"] === "ImageObject" && typeof value.url === "string") addImage(value.url);
-            if (value["@graph"]) visit(value["@graph"]);
-          } else if (typeof value === "string") addImage(value);
-        };
-        visit(JSON.parse(script.textContent));
+        roots.push(JSON.parse(script.textContent));
       } catch {}
     }
-    const restricted = isRestricted(document);
+    const complete = walkJson(roots, (value) => {
+      if (value.isAccessibleForFree === false || value.isAccessibleForFree === "false")
+        restricted = true;
+      const types = (
+        Array.isArray(value["@type"]) ? value["@type"].slice(0, 24) : [value["@type"]]
+      ).filter((type) => typeof type === "string");
+      if (
+        !types.some((type) =>
+          ["Article", "NewsArticle", "BlogPosting"].includes(type.split("/").at(-1)),
+        )
+      )
+        return;
+      const association = value.mainEntityOfPage ?? value.url ?? value["@id"];
+      if (association) {
+        const address =
+          typeof association === "string"
+            ? association
+            : (association["@id"] ?? association.url);
+        try {
+          if (publicSourceUrl(address, url).href !== publicSourceUrl(url).href) return;
+        } catch {
+          return;
+        }
+      }
+      for (const image of Array.isArray(value.image)
+        ? value.image.slice(0, 24)
+        : [value.image]) {
+        if (typeof image === "string") images.add(image);
+        else if (image && typeof image === "object") {
+          const types = Array.isArray(image["@type"])
+            ? image["@type"].slice(0, 24)
+            : [image["@type"]];
+          if (
+            image["@type"] !== undefined &&
+            !types.some(
+              (type) =>
+                typeof type === "string" && type.split("/").at(-1) === "ImageObject",
+            )
+          )
+            continue;
+          images.add(image.contentUrl);
+          images.add(image.url);
+        }
+      }
+    });
+    if (!complete) restricted = true;
     for (const element of document.querySelectorAll(
-      'script,style,template,nav,footer,form,button,input,select,textarea,svg,math,iframe,object,embed,canvas,noscript,[hidden],[aria-hidden="true"]',
+      'script,style,template,nav,footer,aside,form,button,input,select,textarea,svg,math,iframe,object,embed,canvas,noscript,[hidden],[aria-hidden="true"],[role="navigation"],[role="complementary"]',
     ))
       element.remove();
-    const articleImages = [];
+    for (const element of document.querySelectorAll("[class],[id]")) {
+      if (
+        /(?:^|[\s_-])(?:related|recommended|recommendations|advertisement|advertising|ads?|promo|social|share|masthead|logo)(?:$|[\s_-])/i.test(
+          `${element.id} ${element.className}`,
+        )
+      )
+        element.remove();
+    }
     for (const image of document.querySelectorAll(
-      "article img, main article img, [itemprop='articleBody'] img",
+      "article img, [itemprop='articleBody'] img, .article-content img, .entry-content img, .post-content img, .article-body img",
     )) {
-      for (const attribute of [
-        "src",
-        "data-src",
-        "data-lazy-src",
-        "data-original",
-        "srcset",
-        "data-srcset",
-      ]) {
-        const value = image.getAttribute(attribute);
-        if (value) addImage(value);
-      }
+      for (const attribute of ["srcset", "data-srcset"])
+        for (const candidate of srcsetCandidates(image.getAttribute(attribute)))
+          images.add(candidate);
       if (image.parentElement?.tagName === "PICTURE")
         for (const source of image.parentElement.querySelectorAll("source[srcset]"))
-          addImage(source.getAttribute("srcset"));
+          for (const candidate of srcsetCandidates(source.getAttribute("srcset")))
+            images.add(candidate);
+      for (const attribute of ["src", "data-src", "data-lazy-src", "data-original"])
+        images.add(image.getAttribute(attribute));
     }
-    images.push(...articleImages);
     let article;
     if (!restricted) {
       try {
@@ -210,16 +250,6 @@ function extract(html, url) {
           maxElemsToParse: 20000,
           serializer: (element) => element,
         }).parse();
-      } catch {}
-    }
-    for (const image of article?.content?.querySelectorAll("img") ?? []) {
-      addImage(image.getAttribute("src") || image.getAttribute("data-src"));
-      addImage(image.getAttribute("srcset"));
-    }
-    const resolved = [];
-    for (const image of images.slice(0, 24)) {
-      try {
-        resolved.push(publicSourceUrl(image, url).href);
       } catch {}
     }
     const blocks = [];
@@ -245,7 +275,7 @@ function extract(html, url) {
       length += text.length;
     }
     return {
-      images: resolved,
+      images: images.values,
       restricted,
       byline: String(article?.byline ?? "").slice(0, 200),
       blocks: length >= 200 ? blocks : [],
@@ -255,31 +285,73 @@ function extract(html, url) {
   }
 }
 
-function isRestricted(document) {
-  if (
-    /^(premium|paid)$/i.test(
-      document.querySelector('meta[property="article:content_tier"]')?.content ?? "",
+function imageCandidates(base) {
+  const values = [];
+  const seen = new Set();
+  return {
+    values,
+    add(value) {
+      if (
+        values.length >= 24 ||
+        typeof value !== "string" ||
+        !value.trim() ||
+        value.length > 2048
+      )
+        return;
+      try {
+        const url = publicSourceUrl(value, base).href;
+        if (url.length > 2048 || seen.has(url)) return;
+        seen.add(url);
+        values.push(url);
+      } catch {}
+    },
+  };
+}
+
+function srcsetCandidates(value) {
+  if (!value) return [];
+  const candidates = [];
+  let offset = 0;
+  while (offset < value.length && candidates.length < 24) {
+    while (/[\s,]/.test(value[offset] ?? "") && offset < value.length) offset++;
+    const start = offset;
+    const data = value.slice(offset, offset + 5).toLowerCase() === "data:";
+    while (
+      offset < value.length &&
+      !/\s/.test(value[offset]) &&
+      (data || value[offset] !== ",")
     )
-  )
-    return true;
-  for (const script of document.querySelectorAll(
-    'script[type="application/ld+json"]',
-  )) {
-    let pending;
-    try {
-      pending = [JSON.parse(script.textContent)];
-    } catch {
-      continue;
-    }
-    let checked = 0;
-    while (pending.length && checked++ < 5000) {
-      const item = pending.pop();
-      if (!item || typeof item !== "object") continue;
-      if (item.isAccessibleForFree === false || item.isAccessibleForFree === "false")
-        return true;
-      for (const value of Object.values(item))
-        if (value && typeof value === "object") pending.push(value);
+      offset++;
+    const url = value.slice(start, offset);
+    if (!url) break;
+    const descriptorStart = offset;
+    while (offset < value.length && value[offset] !== ",") offset++;
+    const descriptor = value.slice(descriptorStart, offset).trim();
+    if (!descriptor || /^(?:\d+w|(?:\d+(?:\.\d+)?|\.\d+)x)$/.test(descriptor))
+      candidates.push({ url, size: parseFloat(descriptor) || 1 });
+  }
+  return candidates.sort((a, b) => b.size - a.size).map(({ url }) => url);
+}
+
+function walkJson(roots, visit) {
+  const pending = [...roots];
+  let nodes = 0;
+  let edges = 0;
+  let complete = true;
+  while (pending.length && nodes++ < 2000 && edges < 4000) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    visit(value);
+    for (const key in value) {
+      if (++edges > 4000) {
+        complete = false;
+        break;
+      }
+      if (value[key] && typeof value[key] === "object") {
+        if (pending.length < 256) pending.push(value[key]);
+        else complete = false;
+      }
     }
   }
-  return false;
+  return complete && pending.length === 0;
 }

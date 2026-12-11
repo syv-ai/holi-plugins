@@ -31,9 +31,11 @@ const publicStory = ({
   publishedAt,
   excerpt,
   imageUrl,
+  imageUrls,
   discoveredAt,
 }) => ({
   ...(imageUrl ? { imageUrl } : {}),
+  ...(imageUrls ? { imageUrls } : {}),
   ...(discoveredAt ? { discoveredAt } : {}),
   id,
   title,

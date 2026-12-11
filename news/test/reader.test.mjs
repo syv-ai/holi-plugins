@@ -323,3 +323,233 @@ test("bounds article bodies and concurrent retrievals and cancels queued request
   );
   assert.equal(starts, 3);
 });
+
+test("tries all supplied pictures before unavailable article discovery", async (t) => {
+  const body = png();
+  const { reader, requests } = fixture(t, {
+    "/good.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(
+    await reader.image({
+      ...story,
+      imageUrls: ["https://example.test/missing.png", "https://example.test/good.png"],
+    }),
+    { body, type: "image/png" },
+  );
+  assert.ok(!requests.some(({ url }) => url === story.url));
+});
+
+test("selects only article-associated JSON-LD images without requiring dimensions", async (t) => {
+  for (const [type, image] of [
+    ["Article", "/good.png"],
+    ["NewsArticle", { "@type": "ImageObject", url: "/good.png" }],
+    ["BlogPosting", { "@type": "ImageObject", contentUrl: "/good.png" }],
+    ["NewsArticle", { contentUrl: "/good.png" }],
+  ]) {
+    const body = png();
+    const { reader, requests } = fixture(t, {
+      "/article": {
+        body: html(
+          '<script type="application/ld+json">' +
+            JSON.stringify({
+              "@graph": [
+                {
+                  "@type": "Organization",
+                  logo: { "@type": "ImageObject", url: "/logo.png", width: 900 },
+                },
+                { "@type": "ImageObject", url: "/unrelated.png", width: 900 },
+                {
+                  "@type": "Person",
+                  image: { "@type": "ImageObject", url: "/person.png" },
+                },
+                { "@type": "NewsArticle", url: "/other", image: "/other.png" },
+                {
+                  "@type": type,
+                  mainEntityOfPage: { "@id": story.url },
+                  image,
+                },
+              ],
+            }) +
+            "</script>",
+        ),
+      },
+      "/good.png": { body, type: "image/png" },
+    });
+    assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+    assert.ok(
+      !requests.some(({ url }) => /\/(logo|person|other|unrelated)\.png$/.test(url)),
+    );
+  }
+});
+
+test("responsive lists try larger and subsequent candidates, including descriptor-free lists", async (t) => {
+  for (const srcset of [
+    "/tiny.png 100w, /good.png 800w",
+    "/missing.png, /good.png",
+    "/missing.png,/good.png",
+    "/missing.png 2x, /good.png 1x",
+  ]) {
+    const body = png();
+    const { reader } = fixture(t, {
+      "/article": {
+        body: html(
+          "",
+          '<picture><source srcset="' + srcset + '"><img src="/tiny.png"></picture>',
+        ),
+      },
+      "/tiny.png": { body: png(1, 1), type: "image/png" },
+      "/good.png": { body, type: "image/png" },
+    });
+    assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+  }
+});
+
+test("ordinary image URLs retain spaces and commas rather than being parsed as srcset", async (t) => {
+  const body = png();
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html('<meta property="og:image" content="/press photo,a.png">'),
+    },
+    "/press%20photo,a.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+  assert.ok(requests.some(({ url }) => url.endsWith("/press%20photo,a.png")));
+});
+
+test("does not fetch masthead, advertising or related-story images mistaken for article content", async (t) => {
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html(
+        "",
+        '<aside><img src="/ad.png"></aside><div class="related-stories"><img src="/related.png"></div>',
+      ).replace("<main>", '<main><figure><img src="/masthead.png"></figure>'),
+    },
+    "/ad.png": { body: png(), type: "image/png" },
+    "/related.png": { body: png(), type: "image/png" },
+    "/masthead.png": { body: png(), type: "image/png" },
+  });
+  assert.equal(await reader.image(story), null);
+  assert.equal(
+    requests.filter(({ options }) => options.accept?.includes("image/")).length,
+    0,
+  );
+  assert.ok(!requests.some(({ url }) => /\/(ad|related|masthead)\.png$/.test(url)));
+});
+
+test("one deduplicated retrieval budget covers supplied and article pictures", async (t) => {
+  const supplied = Array.from(
+    { length: 5 },
+    (_, i) => `https://example.test/feed-${i}.png`,
+  );
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html(
+        '<meta property="og:image" content="/feed-0.png">',
+        Array.from({ length: 40 }, (_, i) => `<img src="/bad-${i}.png">`).join(""),
+      ),
+    },
+  });
+  assert.equal(
+    await reader.image({ ...story, imageUrl: supplied[0], imageUrls: supplied }),
+    null,
+  );
+  const pictures = requests
+    .filter(({ url }) => url !== story.url)
+    .map(({ url }) => url);
+  assert.equal(pictures.length, 8);
+  assert.equal(new Set(pictures).size, pictures.length);
+});
+
+test("deep and broad JSON-LD cannot prevent bounded image fallback", async (t) => {
+  const body = png();
+  const deep = '{"@graph":'.repeat(6000) + "{}" + "}".repeat(6000);
+  const { reader } = fixture(t, {
+    "/article": {
+      body: html(
+        '<script type="application/ld+json">' +
+          deep +
+          "</script>" +
+          '<script type="application/ld+json">' +
+          JSON.stringify(
+            Array.from({ length: 6000 }, () => ({
+              "@type": "ImageObject",
+              url: "/unrelated.png",
+            })),
+          ) +
+          "</script>",
+        '<img src="/good.png">',
+      ),
+    },
+    "/good.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+  const article = await reader.read(story);
+  assert.equal(article.restricted, true);
+  assert.equal(article.available, false);
+});
+
+test("prefers a usable larger responsive picture over its usable small alternative", async (t) => {
+  const body = png(800, 600);
+  const { reader } = fixture(t, {
+    "/article": {
+      body: html(
+        "",
+        '<img srcset="/small.png 100w, /large.png 800w" src="/small.png">',
+      ),
+    },
+    "/small.png": { body: png(), type: "image/png" },
+    "/large.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+});
+
+test("exhausted supplied pictures fall back to article candidates without retrying duplicates", async (t) => {
+  const body = png();
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html(
+        '<meta property="og:image" content="/missing.png">',
+        '<img src="/good.png">',
+      ),
+    },
+    "/good.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(
+    await reader.image({
+      ...story,
+      imageUrl: "https://example.test/missing.png",
+      imageUrls: ["https://example.test/missing.png"],
+    }),
+    { body, type: "image/png" },
+  );
+  assert.equal(requests.filter(({ url }) => url.endsWith("/missing.png")).length, 1);
+});
+
+test("unassociated JSON-LD images never become publisher thumbnails", async (t) => {
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html(
+        '<script type="application/ld+json">' +
+          JSON.stringify({
+            "@graph": [
+              {
+                "@type": "Organization",
+                logo: { "@type": "ImageObject", url: "/unrelated.png", width: 900 },
+              },
+              {
+                "@type": "Person",
+                image: { "@type": "ImageObject", url: "/unrelated.png" },
+              },
+              { "@type": "ImageObject", url: "/unrelated.png", width: 900 },
+              { url: "/unrelated.png", width: 900 },
+              { "@type": "NewsArticle", url: "/other", image: "/unrelated.png" },
+            ],
+          }) +
+          "</script>",
+      ),
+    },
+    "/unrelated.png": { body: png(), type: "image/png" },
+  });
+  assert.equal(await reader.image(story), null);
+  assert.ok(!requests.some(({ url }) => url.endsWith("/unrelated.png")));
+});

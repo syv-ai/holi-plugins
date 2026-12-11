@@ -934,3 +934,22 @@ test("a failed stop receipt retains ownership and a usable Stop action across so
   f.rejectStop(false);
   assert.equal((await reopened.stop()).run, null);
 });
+
+test("image alternatives survive candidate artifacts, publication and reopening", async (t) => {
+  const imageUrls = ["https://a.example/first.png", "https://a.example/second.png"];
+  const f = await fixture(t, {
+    articles: [{ ...article("pictures"), imageUrl: imageUrls[0], imageUrls }],
+  });
+  const initial = await f.news.prepare();
+  assert.deepEqual(initial.edition.stories[0].imageUrls, imageUrls);
+  const { input } = await f.result();
+  assert.deepEqual(input.articles[0].imageUrls, imageUrls);
+  const published = await f.news.snapshot();
+  assert.equal(published.edition.mode, "agent");
+  assert.deepEqual(published.edition.stories[0].imageUrls, imageUrls);
+  assert.deepEqual((await f.store.read()).edition.stories[0].imageUrls, imageUrls);
+  assert.deepEqual(
+    (await f.reopen().snapshot()).edition.stories[0].imageUrls,
+    imageUrls,
+  );
+});

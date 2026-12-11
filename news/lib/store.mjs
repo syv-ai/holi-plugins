@@ -155,7 +155,7 @@ function validEdition(v) {
       !exact(
         s,
         ["id", "title", "url", "source", "publishedAt", "excerpt"],
-        ["sourceId", "imageUrl", "discoveredAt", "topic"],
+        ["sourceId", "imageUrl", "imageUrls", "discoveredAt", "topic"],
       ) ||
       !text(s.id, 256) ||
       !s.id ||
@@ -179,6 +179,22 @@ function validEdition(v) {
         publicSourceUrl(s.imageUrl);
       } catch {
         return false;
+      }
+    }
+    if (s.imageUrls !== undefined) {
+      if (
+        !Array.isArray(s.imageUrls) ||
+        s.imageUrls.length > 24 ||
+        new Set(s.imageUrls).size !== s.imageUrls.length
+      )
+        return false;
+      for (const imageUrl of s.imageUrls) {
+        try {
+          if (!text(imageUrl, 2048)) return false;
+          publicSourceUrl(imageUrl);
+        } catch {
+          return false;
+        }
       }
     }
     ids.add(s.id);
