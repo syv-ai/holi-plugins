@@ -1826,3 +1826,52 @@ for (const cancellation of ["stop", "close"]) {
     });
   }
 }
+
+for (const stage of ["completed result", "final success marker"]) {
+  test(`Stop reconciles automatic ownership without publishing the ${stage}`, async (t) => {
+    const h = await fixture(t);
+    await h.news.collect();
+    await h.news.autoPrepare();
+    await h.result();
+    const entered = deferred(),
+      release = deferred();
+    const write = h.store.writeAutomatic;
+    h.store.writeAutomatic = async (...args) => {
+      if (stage === "final success marker" && args[0].lastGeneratedDay) {
+        entered.resolve();
+        await release.promise;
+      }
+      return write(...args);
+    };
+    let publishing;
+    if (stage === "final success marker") {
+      publishing = h.news.snapshot();
+      await entered.promise;
+    }
+    const before = await h.store.read();
+    const marker = await h.store.readAutomatic();
+    const editionFile = path.join(h.vault, ".holi/news/edition.local.json");
+    const editionBytes = await readFile(editionFile);
+    const stopping = h.news.stop();
+    release.resolve();
+    await Promise.all([stopping, publishing]);
+    assert.deepEqual(await h.store.readAutomatic(), marker);
+    assert.deepEqual(await readFile(editionFile), editionBytes);
+    assert.equal((await h.store.read()).editionKey, before.editionKey);
+    assert.equal((await h.store.read()).attempt.retired, true);
+    assert.equal((await h.store.read()).attempt.stopConfirmed, true);
+    assert.equal(h.stops, 1);
+    await h.news.autoPrepare();
+    assert.equal(h.starts, 1);
+    assert.deepEqual(await h.store.readAutomatic(), marker);
+    await h.news.snapshot();
+    const afterRecovery = await h.store.readAutomatic();
+    if (stage === "final success marker")
+      assert.equal(afterRecovery.value.lastGeneratedAt, before.edition.generatedAt);
+    else assert.deepEqual(afterRecovery, marker);
+    const manual = await h.news.prepare();
+    assert.equal(manual.edition.mode, "source");
+    assert.equal(h.starts, 2);
+    assert.deepEqual(await h.store.readAutomatic(), afterRecovery);
+  });
+}

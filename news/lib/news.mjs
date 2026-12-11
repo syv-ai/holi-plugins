@@ -343,19 +343,20 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
     }
   }
 
-  async function reconcile({ repairUnownedEdition = true } = {}) {
+  async function reconcile({ ownershipOnly = false } = {}) {
     const generation = preparationGeneration;
     const data = await store.read(),
       attempt = data.attempt;
     if (closed || !pending(attempt)) {
       activeRun = null;
-      if (!closed && repairUnownedEdition)
+      if (!closed && !ownershipOnly)
         await repairAutomatic(data, generation).catch(() =>
           warn("Automatic state needs repair; manual Refresh remains available"),
         );
       return;
     }
     if (
+      !ownershipOnly &&
       attempt.purpose !== "source-setup" &&
       data.edition?.curationAttemptId === attempt.id
     ) {
@@ -406,7 +407,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       if (attempt.stopUnconfirmed) {
         runError =
           "Stopping was not confirmed. Retry Stop before preparing another edition.";
-      } else if (run.state === "completed") {
+      } else if (!ownershipOnly && run.state === "completed") {
         try {
           const input =
             attempt.purpose === "source-setup"
@@ -1143,7 +1144,7 @@ export function createNews({ store, sources, agent, now = () => new Date() }) {
       try {
         return await serialized(async () => {
           ensureOpen();
-          await reconcile({ repairUnownedEdition: false });
+          await reconcile({ ownershipOnly: true });
           const { attempt } = await store.read();
           if (
             expectedSetupId &&
