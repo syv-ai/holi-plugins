@@ -117,6 +117,24 @@ test("shares article retrieval between raster thumbnails and reader requests", a
   assert.equal(requests.filter((item) => item.url.endsWith("/photo.png")).length, 1);
 });
 
+test("uses a valid supplied picture without fetching the publisher article", async (t) => {
+  const body = png();
+  const { reader, requests } = fixture(t, {
+    "/photo.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(
+    await reader.image({ ...story, imageUrl: "https://example.test/photo.png" }),
+    {
+      body,
+      type: "image/png",
+    },
+  );
+  assert.equal(
+    requests.some((item) => item.url === story.url),
+    false,
+  );
+});
+
 test("keeps an article header image when Readability drops it, resolving against the final URL", async (t) => {
   const body = png(800, 675);
   const { reader } = fixture(t, {
@@ -131,6 +149,22 @@ test("keeps an article header image when Readability drops it, resolving against
   });
   assert.deepEqual(await reader.image(story), { body, type: "image/png" });
   assert.equal((await reader.read(story)).available, true);
+});
+
+test("tries later article pictures when the first publisher candidate is unavailable", async (t) => {
+  const body = png();
+  const { reader, requests } = fixture(t, {
+    "/article": {
+      body: html(
+        '<meta property="og:image" content="/missing.png">',
+        '<img data-src="/photo.png">',
+      ),
+    },
+    "/photo.png": { body, type: "image/png" },
+  });
+  assert.deepEqual(await reader.image(story), { body, type: "image/png" });
+  assert.ok(requests.some((item) => item.url.endsWith("/missing.png")));
+  assert.ok(requests.some((item) => item.url.endsWith("/photo.png")));
 });
 
 test("article fallback does not use a site header logo as a thumbnail", async (t) => {

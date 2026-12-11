@@ -1,6 +1,8 @@
 # 0002: Extract articles and proxy pictures behind the backend
 
-- Status: Superseded for the News reading UI by [ADR 0007](0007-use-original-pages-and-soft-interest-feedback.md); backend thumbnail extraction and transport constraints remain in force.
+- Status: Superseded for the News reading UI by
+  [ADR 0007](0007-use-original-pages-and-soft-interest-feedback.md); backend thumbnail
+  extraction and transport constraints remain in force.
 - Date: 2026-12-10
 
 ## Context
@@ -34,9 +36,9 @@ raster type, useful dimensions and at most 12 million pixels are returned. SVG a
 remote browser resources remain disallowed; CSP permits same-origin pictures only.
 
 Pictures come from article social metadata, with the extracted article’s first image as
-a fallback. Pictures show a shimmer while loading and a quiet empty state if
-unavailable, retaining the image area’s dimensions. Unchanged status polls preserve
-loaded pictures rather than restarting their loading state. The reader uses the same
+a fallback. The original quiet empty-state fallback was superseded by
+[ADR 0008](0008-editorial-image-fallbacks.md). Loading shimmer, retained image
+dimensions and stable status-poll behavior remain in force. The reader uses the same
 cached extraction as the thumbnail, with at most three active retrievals and 24 queued
 retrievals. Fifteen-minute process-local caches hold at most 24 extracted articles and
 16 pictures. Closing the server aborts owned retrievals. No article archive or

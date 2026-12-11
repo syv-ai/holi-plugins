@@ -88,37 +88,57 @@ export function mount(root = document, options = {}) {
     shimmer.setAttribute("aria-hidden", "true");
     art.setAttribute("aria-busy", "true");
     art.append(shimmer);
-    let failed = false;
     const image = root.createElement("img");
-    const fail = () => {
-      if (failed) return;
-      failed = true;
-      image.remove();
-      shimmer.remove();
-      art.classList.remove("has-image");
-      art.setAttribute("aria-busy", "false");
-      art.append(text("span", "No image available", "image-empty"));
-    };
     image.alt = "";
     image.className = "article-image";
     image.loading = "lazy";
     image.decoding = "async";
     image.referrerPolicy = "no-referrer";
+    let settled = false;
+    const cover = () => {
+      if (settled) return;
+      settled = true;
+      shimmer.remove();
+      image.remove();
+      art.classList.remove("has-image");
+      art.setAttribute("aria-busy", "false");
+      let hash = 2166136261;
+      for (const char of `${story.id || ""}|${story.title || ""}|${story.source || ""}`)
+        hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
+      art.classList.add("editorial-cover", `cover-${hash % 6}`);
+      const label = text(
+        "span",
+        (story.source || "News").toUpperCase(),
+        "cover-source",
+      );
+      label.setAttribute("aria-hidden", "true");
+      const title = text("span", story.title || "Untitled story", "cover-title");
+      title.setAttribute("aria-hidden", "true");
+      const mark = text(
+        "span",
+        String((story.title || "N").trim()[0] || "N").toUpperCase(),
+        "cover-mark",
+      );
+      mark.setAttribute("aria-hidden", "true");
+      art.append(mark, label, title);
+    };
     image.addEventListener("load", async () => {
       try {
         if (typeof image.decode === "function") await image.decode();
       } catch {
-        fail();
+        cover();
         return;
       }
-      if (failed) return;
+      if (settled) return;
+      settled = true;
       shimmer.remove();
       art.classList.add("has-image");
       art.setAttribute("aria-busy", "false");
     });
-    image.addEventListener("error", fail);
+    image.addEventListener("error", cover);
     image.src = "/media/" + encodeURIComponent(story.id);
     art.append(image);
+    if (image.complete && !image.naturalWidth) cover();
   }
 
   function storyCard(story, lead = false) {

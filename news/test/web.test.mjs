@@ -436,18 +436,17 @@ test("source names open editable parameters without exposing inline fields", asy
   );
 });
 
-test("story thumbnails are same-origin and failures show an empty image state", async (t) => {
+test("story thumbnails are same-origin and failures show a meaningful editorial cover", async (t) => {
   const h = harness(t);
   await settle();
   const picture = h.dom.window.document.querySelector(".lead img");
   assert.equal(picture.getAttribute("src"), "/media/story-1");
   picture.dispatchEvent(new h.dom.window.Event("error"));
   assert.equal(h.dom.window.document.querySelector(".lead img"), null);
-  assert.match(
-    h.dom.window.document.querySelector(".lead .art").textContent,
-    /No image available/,
-  );
-  assert.equal(h.dom.window.document.querySelector(".lead .art-mark"), null);
+  const cover = h.dom.window.document.querySelector(".lead .art");
+  assert.match(cover.textContent, /Story 1/);
+  assert.ok(cover.classList.contains("editorial-cover"));
+  assert.equal(cover.querySelector("img"), null);
 });
 
 test("headlines and images link to originals without an extracted reader", async (t) => {

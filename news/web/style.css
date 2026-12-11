@@ -627,15 +627,81 @@ legend {
   transform: translateX(-100%);
   animation: image-shimmer 1.4s ease-in-out infinite;
 }
-.image-empty {
+.editorial-cover {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  background: var(--accent-soft);
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: clamp(14px, 3vw, 28px);
+  background: var(--cover-bg, #e8e1d4);
+  color: var(--cover-ink, #28251f);
+  text-align: left;
+  isolation: isolate;
+}
+.editorial-cover::before {
+  content: "";
+  position: absolute;
+  width: 58%;
+  aspect-ratio: 1;
+  right: -9%;
+  top: -30%;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 18px color-mix(in srgb, currentColor 12%, transparent),
+    0 0 0 38px color-mix(in srgb, currentColor 8%, transparent);
+  opacity: 0.48;
+  z-index: -1;
+}
+.cover-1 {
+  --cover-bg: #dce5e1;
+  --cover-ink: #203b36;
+}
+.cover-2 {
+  --cover-bg: #e8d9d2;
+  --cover-ink: #492c27;
+}
+.cover-3 {
+  --cover-bg: #e6e1ce;
+  --cover-ink: #3e3924;
+}
+.cover-4 {
+  --cover-bg: #dce1e9;
+  --cover-ink: #28334a;
+}
+.cover-5 {
+  --cover-bg: #e7dce8;
+  --cover-ink: #3d2c40;
+}
+.cover-source {
+  max-width: 70%;
+  margin-bottom: 10px;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  opacity: 0.76;
+}
+.cover-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-width: 90%;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(15px, 2.2vw, 24px);
+  line-height: 1.12;
+  font-weight: 600;
+}
+.cover-mark {
+  position: absolute;
+  top: 10%;
+  right: 12%;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(58px, 11vw, 118px);
+  line-height: 1;
+  opacity: 0.14;
 }
 @keyframes image-shimmer {
   to {

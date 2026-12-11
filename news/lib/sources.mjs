@@ -594,7 +594,30 @@ function parseFeed(text, base, source) {
       find(entry, "description") ??
       find(entry, "summary") ??
       find(entry, "content");
-    return [article(url, title, source, textOf(content).slice(0, 3000), publishedAt)];
+    const result = article(
+      url,
+      title,
+      source,
+      textOf(content).slice(0, 3000),
+      publishedAt,
+    );
+    const media = (entry.children ?? []).find(
+      (node) =>
+        ["enclosure", "content", "thumbnail"].includes(
+          node.name?.toLowerCase().split(":").at(-1),
+        ) &&
+        /image\//i.test(node.attribs?.type ?? "") &&
+        (node.attribs?.url || node.attribs?.href),
+    );
+    if (media) {
+      try {
+        result.imageUrl = publicSourceUrl(
+          media.attribs.url ?? media.attribs.href,
+          base,
+        ).href;
+      } catch {}
+    }
+    return [result];
   });
 }
 function find(node, name) {

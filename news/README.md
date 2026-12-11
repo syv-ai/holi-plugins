@@ -75,19 +75,19 @@ and [the discovery decision](docs/adr/0005-discover-and-verify-source-requests.m
 
 ## Local data and refresh
 
-Configure sources and edition size in News. Data lives under the vault's `.holi/news`, not in
-the code checkout. Files use private permissions (`0600`, directories `0700`). The
-editable files are:
+Configure sources and edition size in News. Data lives under the vault's `.holi/news`,
+not in the code checkout. Files use private permissions (`0600`, directories `0700`).
+The editable files are:
 
 - `preferences.local.json`:
-  `{"value":{"sources":[],"editionSize":20},"revision":"an-edit-marker"}`.
-  Each source has `id` (a unique UUID), `url` (a public HTTPS URL), `kind` (`auto`,
-  `feed`, or `listing`; legacy `page` remains readable), and `label`. Sources may
-  also have a `prompt` (up to 2,000 characters); listing sources require `selectors`
-  with `items`, `title` and `link` XPath strings and optional `description`, `date` and
-  `image` expressions (up to 1,000 characters each). Edition size defaults to 20 and
-  accepts positive whole numbers; existing saved counts are preserved. It is a target:
-  actual editions cannot exceed available eligible items or the bounded 120-candidate
+  `{"value":{"sources":[],"editionSize":20},"revision":"an-edit-marker"}`. Each source
+  has `id` (a unique UUID), `url` (a public HTTPS URL), `kind` (`auto`, `feed`, or
+  `listing`; legacy `page` remains readable), and `label`. Sources may also have a
+  `prompt` (up to 2,000 characters); listing sources require `selectors` with `items`,
+  `title` and `link` XPath strings and optional `description`, `date` and `image`
+  expressions (up to 1,000 characters each). Edition size defaults to 20 and accepts
+  positive whole numbers; existing saved counts are preserved. It is a target: actual
+  editions cannot exceed available eligible items or the bounded 120-candidate
   collection. Topics and their old filters are retired; legacy fields are ignored.
 - `feedback.local.json`: `{"dismissedArticleIds":[]}` with optional `lessLike` examples
   (`id`, `title`, `source`). **Too much of this** means interested, but less often.
@@ -98,11 +98,10 @@ You may edit these files while News is running; preserve the JSON shape and priv
 permissions. Every byte change, including whitespace, changes the revision used for
 conflict protection. On a conflict, your draft stays visible; close and reopen settings
 to load the latest saved version before saving again. Invalid JSON or schema blocks
-saves and preparation, retains the process's last-valid
-preferences/feedback, and leaves a valid edition readable. Repair the file and reload.
-Do not manually edit edition, attempt, listing observation, or input/result artifacts.
-Agent-created result files must also have `0600` permissions; unsafe files are rejected
-rather than trusted.
+saves and preparation, retains the process's last-valid preferences/feedback, and leaves
+a valid edition readable. Repair the file and reload. Do not manually edit edition,
+attempt, listing observation, or input/result artifacts. Agent-created result files must
+also have `0600` permissions; unsafe files are rejected rather than trusted.
 
 News refreshes on request and may prepare once per local day while its server is
 running. It is not always-on: Holi controls the sidebar server's lifetime, and there is
@@ -125,26 +124,28 @@ browse for missing context or promise independent fact-checking. See the
 
 Headlines and pictures open the original page instead of an extracted reader. With a
 compatible Holi build and Browser enabled, they open in a native Holi browser tab;
-otherwise they open in the system browser. Publishers retain their layout, scripts,
-ads and access requirements. Browser tabs use Holi’s existing Vim controls. News does
-not iframe publisher pages or promise access through login, paywall or anti-bot checks.
+otherwise they open in the system browser. Publishers retain their layout, scripts, ads
+and access requirements. Browser tabs use Holi’s existing Vim controls. News does not
+iframe publisher pages or promise access through login, paywall or anti-bot checks.
 
 News uses icon controls with accessible names and hover labels. When Holi provides
 `HOLI_BRIDGE_SCRIPT`, News serves that public hint script as a same-origin asset without
-weakening CSP or exposing credentials. Vim hints can discover its buttons, headlines
-and pictures; native settings and source dialogs require the host’s modal-hint support.
+weakening CSP or exposing credentials. Vim hints can discover its buttons, headlines and
+pictures; native settings and source dialogs require the host’s modal-hint support.
 Unchanged status polls leave the document stable so they do not cancel active hints;
-real state changes still update the controls. The News document remains transparent.
-See [the reading and feedback decision](docs/adr/0007-use-original-pages-and-soft-interest-feedback.md).
+real state changes still update the controls. The News document remains transparent. See
+[the reading and feedback decision](docs/adr/0007-use-original-pages-and-soft-interest-feedback.md).
 
-Pictures and thumbnail-discovery HTML are fetched by the plugin backend, not by an embedded
-publisher page. No browser cookies or Holi credentials are sent. Publishers and image
-hosts still see requests from this machine’s IP address. Fetching is bounded and uses
-public HTTPS only. Pictures show a loading shimmer until decoded; missing or unsupported
-pictures use a quiet empty state. Image areas keep their dimensions to avoid layout
-jumps, and unchanged status polls preserve loaded pictures. Articles and pictures are
+Pictures and thumbnail-discovery HTML are fetched by the plugin backend, not by an
+embedded publisher page. No browser cookies or Holi credentials are sent. Publishers and
+image hosts still see requests from this machine’s IP address. Fetching is bounded and
+uses public HTTPS only. News tries a bounded sequence of publisher/feed image
+candidates; unsupported or unavailable pictures become stable, article-specific
+typographic covers, not invented photographs. Image areas keep their dimensions while
+loading, and unchanged status polls preserve loaded pictures. Articles and pictures are
 cached in memory for fifteen minutes, not archived in the vault. See
-[the reader decision](docs/adr/0002-extract-articles-behind-the-backend.md).
+[the reader decision](docs/adr/0002-extract-articles-behind-the-backend.md) and
+[the image fallback decision](docs/adr/0008-editorial-image-fallbacks.md).
 
 ## Optional agent
 

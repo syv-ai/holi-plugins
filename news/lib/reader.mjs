@@ -85,35 +85,48 @@ export function createReader({
     image(story) {
       const url = publicSourceUrl(story.url).href;
       return cached(images, url, 16, async () => {
-        const image = story.imageUrl ?? (await load(story)).image;
-        if (!image) return null;
-        return schedule(async () => {
-          try {
-            const response = await sources.read(publicSourceUrl(image).href, {
-              image: true,
-              signal: controller.signal,
-            });
-            const dimensions = imageSize(response.text);
-            const type = {
-              jpg: "image/jpeg",
-              jpeg: "image/jpeg",
-              png: "image/png",
-              gif: "image/gif",
-              webp: "image/webp",
-            }[dimensions.type];
-            if (
-              !type ||
-              response.type.split(";")[0].trim().toLowerCase() !== type ||
-              dimensions.width < 80 ||
-              dimensions.height < 50 ||
-              dimensions.width * dimensions.height > 12_000_000
-            )
+        const candidates = story.imageUrl
+          ? [story.imageUrl]
+          : (await load(story)).images;
+        const attempt = async (candidate) =>
+          schedule(async () => {
+            try {
+              const response = await sources.read(publicSourceUrl(candidate).href, {
+                image: true,
+                signal: controller.signal,
+              });
+              const dimensions = imageSize(response.text);
+              const type = {
+                jpg: "image/jpeg",
+                jpeg: "image/jpeg",
+                png: "image/png",
+                gif: "image/gif",
+                webp: "image/webp",
+              }[dimensions.type];
+              if (
+                !type ||
+                response.type.split(";")[0].trim().toLowerCase() !== type ||
+                dimensions.width < 80 ||
+                dimensions.height < 50 ||
+                dimensions.width * dimensions.height > 12_000_000
+              )
+                return null;
+              return { body: response.text, type };
+            } catch {
               return null;
-            return { body: response.text, type };
-          } catch {
-            return null;
+            }
+          });
+        for (const candidate of [...new Set(candidates)].slice(0, 8)) {
+          const result = await attempt(candidate);
+          if (result) return result;
+        }
+        if (story.imageUrl) {
+          for (const candidate of (await load(story)).images.slice(0, 8)) {
+            const result = await attempt(candidate);
+            if (result) return result;
           }
-        });
+        }
+        return null;
       });
     },
     close() {
@@ -132,17 +145,58 @@ function extract(html, url) {
   });
   try {
     const document = dom.window.document;
-    let image = document.querySelector(
+    const images = [];
+    const addImage = (value) => {
+      if (typeof value !== "string") return;
+      const candidate = value.trim().split(/\s+/)[0];
+      if (candidate && images.length < 24) images.push(candidate);
+    };
+    for (const meta of document.querySelectorAll(
       'meta[property="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]',
-    )?.content;
+    ))
+      addImage(meta.content);
+    for (const script of document.querySelectorAll(
+      'script[type="application/ld+json"]',
+    )) {
+      try {
+        const visit = (value) => {
+          if (!value || images.length >= 24) return;
+          if (Array.isArray(value)) return value.forEach(visit);
+          if (typeof value === "object") {
+            if (value.image) visit(value.image);
+            if (typeof value.url === "string" && value.width) addImage(value.url);
+            if (value["@graph"]) visit(value["@graph"]);
+          } else if (typeof value === "string") addImage(value);
+        };
+        visit(JSON.parse(script.textContent));
+      } catch {}
+    }
     const restricted = isRestricted(document);
     for (const element of document.querySelectorAll(
       'script,style,template,nav,footer,form,button,input,select,textarea,svg,math,iframe,object,embed,canvas,noscript,[hidden],[aria-hidden="true"]',
     ))
       element.remove();
-    const articleImage = document
-      .querySelector("article img[src]")
-      ?.getAttribute("src");
+    const articleImages = [];
+    for (const image of document.querySelectorAll(
+      "article img, main img, figure img",
+    )) {
+      for (const attribute of [
+        "src",
+        "data-src",
+        "data-lazy-src",
+        "data-original",
+        "srcset",
+        "data-srcset",
+      ]) {
+        const value = image.getAttribute(attribute);
+        if (value) addImage(value);
+      }
+      if (image.parentElement?.tagName === "PICTURE")
+        for (const source of image.parentElement.querySelectorAll("source[srcset]"))
+          addImage(source.getAttribute("srcset"));
+      articleImages.push(...images.splice(0));
+    }
+    images.push(...articleImages.slice(0, 24));
     let article;
     if (!restricted) {
       try {
@@ -153,12 +207,15 @@ function extract(html, url) {
         }).parse();
       } catch {}
     }
-    image ||=
-      article?.content?.querySelector("img[src]")?.getAttribute("src") || articleImage;
-    try {
-      image = image ? publicSourceUrl(image, url).href : null;
-    } catch {
-      image = null;
+    for (const image of article?.content?.querySelectorAll("img") ?? []) {
+      addImage(image.getAttribute("src") || image.getAttribute("data-src"));
+      addImage(image.getAttribute("srcset"));
+    }
+    const resolved = [];
+    for (const image of images.slice(0, 24)) {
+      try {
+        resolved.push(publicSourceUrl(image, url).href);
+      } catch {}
     }
     const blocks = [];
     let length = 0;
@@ -183,7 +240,7 @@ function extract(html, url) {
       length += text.length;
     }
     return {
-      image,
+      images: resolved,
       restricted,
       byline: String(article?.byline ?? "").slice(0, 200),
       blocks: length >= 200 ? blocks : [],
