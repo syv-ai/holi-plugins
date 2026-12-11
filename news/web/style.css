@@ -77,6 +77,11 @@ button:disabled {
   align-items: center;
   gap: 8px;
 }
+.stop-slot {
+  display: inline-flex;
+  flex: 0 0 40px;
+  height: 40px;
+}
 .icon-button {
   display: inline-flex;
   align-items: center;
