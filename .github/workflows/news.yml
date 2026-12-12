@@ -1,0 +1,26 @@
+name: News plugin
+on:
+  pull_request:
+    paths: ["news/**", ".github/workflows/news.yml"]
+  push:
+    branches: [main]
+    paths: ["news/**", ".github/workflows/news.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [20, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: news/package-lock.json
+      - run: npm --prefix news ci --ignore-scripts
+      - run: npm --prefix news test

@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>News</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="topbar">
+        <a class="wordmark" href="#edition" aria-label="News edition"
+          >news<span>.</span></a
+        >
+        <div class="toolbar">
+          <span class="stop-slot">
+            <button
+              id="stop"
+              type="button"
+              class="icon-button"
+              aria-label="Stop refresh"
+              hidden
+            ></button>
+          </span>
+          <button
+            id="refresh"
+            type="button"
+            class="icon-button"
+            aria-label="Refresh edition"
+          ></button>
+          <button
+            id="settings"
+            type="button"
+            class="icon-button"
+            aria-label="Sources &amp; settings"
+          ></button>
+        </div>
+      </header>
+      <section id="notices" aria-live="polite"></section>
+      <section
+        id="edition"
+        aria-label="Daily news edition"
+        aria-live="polite"
+      ></section>
+      <dialog id="settings-dialog" aria-labelledby="settings-title" closedby="any">
+        <form id="preferences-form">
+          <header class="dialog-head">
+            <div>
+              <h2 id="settings-title">Sources &amp; settings</h2>
+            </div>
+            <button
+              id="close-settings"
+              type="button"
+              class="quiet icon-close"
+              aria-label="Close settings"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </header>
+          <p id="preference-error" class="error" hidden></p>
+          <section class="settings-section" aria-labelledby="sources-heading">
+            <div class="settings-section-head">
+              <h3 id="sources-heading">Sources</h3>
+              <button id="add-source" type="button" class="secondary">
+                Add a source
+              </button>
+            </div>
+            <div id="sources" class="sources"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="edition-heading">
+            <h3 id="edition-heading">Edition</h3>
+            <label class="field edition-setting"
+              >Stories per edition<input
+                id="edition-size"
+                type="number"
+                min="1"
+                step="1"
+                required
+            /></label>
+          </section>
+          <div id="settings-issues" hidden>
+            <div id="settings-warnings"></div>
+          </div>
+          <p id="draft-error" class="error" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button type="submit" class="primary">Save changes</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="source-dialog" aria-labelledby="source-title">
+        <form id="source-form" class="source-setup">
+          <header class="dialog-head">
+            <h2 id="source-title">Set up a source</h2>
+            <button
+              id="source-close"
+              type="button"
+              class="quiet icon-close"
+              aria-label="Close source setup"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </header>
+          <div class="source-setup-grid">
+            <div class="source-controls">
+              <label class="field"
+                >What would you like to follow?<textarea
+                  id="source-prompt"
+                  maxlength="2000"
+                  rows="3"
+                  placeholder="News from DR, Danmarks Radio"
+                ></textarea>
+              </label>
+              <p class="field-hint">
+                Discovery may use your approved agent and web search.
+              </p>
+              <button id="source-detect" type="button" class="primary">
+                Detect source
+              </button>
+              <details id="source-parameters">
+                <summary>Type &amp; parameters</summary>
+                <label class="field"
+                  >URL <span class="field-hint">Optional</span
+                  ><input
+                    id="source-url"
+                    type="url"
+                    maxlength="2048"
+                    placeholder="https://…"
+                /></label>
+                <label class="field"
+                  >Source type<select id="source-kind">
+                    <option value="auto">Detect automatically</option>
+                    <option value="feed">RSS / Atom feed</option>
+                    <option value="listing">Web listing · XPath</option>
+                  </select></label
+                >
+                <label class="field"
+                  >Label<input id="source-label" maxlength="100"
+                /></label>
+                <div id="source-xpaths" hidden>
+                  <p class="field-hint">
+                    Select item containers; other rules are relative to each item.
+                  </p>
+                  <label class="field"
+                    >Items XPath<input
+                      id="xpath-items"
+                      maxlength="1000"
+                      placeholder="//article"
+                  /></label>
+                  <label class="field"
+                    >Title XPath<input
+                      id="xpath-title"
+                      maxlength="1000"
+                      placeholder=".//h2"
+                  /></label>
+                  <label class="field"
+                    >Link XPath<input
+                      id="xpath-link"
+                      maxlength="1000"
+                      placeholder=".//a/@href"
+                  /></label>
+                  <label class="field"
+                    >Description XPath <span class="field-hint">Optional</span
+                    ><input id="xpath-description" maxlength="1000"
+                  /></label>
+                  <label class="field"
+                    >Date XPath <span class="field-hint">Optional</span
+                    ><input
+                      id="xpath-date"
+                      maxlength="1000"
+                      placeholder=".//time/@datetime"
+                  /></label>
+                  <label class="field"
+                    >Image XPath <span class="field-hint">Optional</span
+                    ><input id="xpath-image" maxlength="1000" placeholder=".//img/@src"
+                  /></label>
+                </div>
+              </details>
+            </div>
+            <section
+              id="source-preview"
+              class="source-preview"
+              aria-label="Source preview"
+              aria-live="polite"
+            >
+              <h3>Preview</h3>
+              <p id="source-status" role="status">Enter a source to preview.</p>
+              <div id="source-preview-loading" hidden>
+                <span class="skeleton"></span><span class="skeleton short"></span>
+              </div>
+              <ol id="source-preview-items"></ol>
+              <button id="source-retry" type="button" class="secondary" hidden>
+                Retry preview
+              </button>
+            </section>
+          </div>
+          <div class="dialog-actions">
+            <button id="source-remove" type="button" class="quiet remove-source" hidden>
+              Remove source
+            </button>
+            <button id="source-stop" type="button" class="secondary" hidden>
+              Stop detection</button
+            ><button id="source-use" type="submit" class="primary" disabled>
+              Use source
+            </button>
+          </div>
+        </form>
+      </dialog>
+      <div id="loading" class="loading" role="status" hidden>
+        <span class="skeleton"></span><span class="skeleton short"></span
+        ><span class="skeleton"></span>
+        <p>Preparing your edition…</p>
+      </div>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
