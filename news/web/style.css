@@ -114,6 +114,11 @@ button:disabled {
     transform: rotate(360deg);
   }
 }
+.last-updated {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .toolbar #connection {
   color: var(--muted);
   font-size: 12px;
