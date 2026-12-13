@@ -400,6 +400,15 @@ export function mount(root = document, options = {}) {
   function render() {
     if (state.stopped) return;
     const snapshot = state.snapshot;
+    const generatedAt = snapshot?.edition?.generatedAt;
+    const generatedTime = typeof generatedAt === "string" ? Date.parse(generatedAt) : NaN;
+    const refreshing =
+      state.preparing ||
+      state.stopping ||
+      ["starting", "running"].includes(snapshot?.run?.state);
+    const updated = $("#last-updated", root);
+    updated.hidden = refreshing || !Number.isFinite(generatedTime);
+    if (!updated.hidden) updated.textContent = `Last updated ${relativeTime(generatedTime)}`;
     const loading = editionLoading();
     if (edition.getAttribute("aria-busy") !== String(loading))
       edition.setAttribute("aria-busy", String(loading));
@@ -523,6 +532,19 @@ export function mount(root = document, options = {}) {
     wrap.append(end);
     edition.append(wrap);
     for (const card of edition.querySelectorAll(".story")) cardObserver?.observe(card);
+  }
+
+  function relativeTime(timestamp) {
+    const seconds = Math.round((timestamp - Date.now()) / 1000);
+    if (seconds >= -30 && seconds <= 0) return "just now";
+    if (seconds > 0) return "just now";
+    const minutes = Math.round(Math.abs(seconds) / 60);
+    if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    const days = Math.round(hours / 24);
+    if (days === 1) return "yesterday";
+    return `${days} days ago`;
   }
 
   function today() {
