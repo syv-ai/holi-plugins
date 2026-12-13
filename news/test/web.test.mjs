@@ -459,6 +459,47 @@ test("collection can be stopped while prepare is pending without a relaunch", as
   assert.equal(h.calls.filter((call) => call.url === "/api/prepare").length, 1);
 });
 
+test("last updated describes the saved edition age and advances with status polls", async (t) => {
+  const now = new Date("2026-12-13T12:00:00Z");
+  t.mock.method(Date, "now", () => now.getTime());
+  const value = snapshot();
+  const h = harness(t, value);
+  await settle();
+  const updated = h.dom.window.document.querySelector("#last-updated");
+  for (const [age, label] of [
+    [0, "just now"],
+    [45_000, "just now"],
+    [300_000, "5 minutes ago"],
+    [7_200_000, "2 hours ago"],
+    [86_400_000, "yesterday"],
+    [259_200_000, "3 days ago"],
+    [-60_000, "just now"],
+  ]) {
+    value.edition.generatedAt = new Date(now.getTime() - age).toISOString();
+    h.update(structuredClone(value));
+    h.visibility("visible");
+    await settle();
+    assert.equal(updated.hidden, false);
+    assert.equal(updated.textContent, "Last updated " + label);
+  }
+  now.setTime(now.getTime() + 86_400_000);
+  h.visibility("visible");
+  await settle();
+  assert.equal(updated.textContent, "Last updated yesterday");
+  for (const generatedAt of [null, "invalid", undefined]) {
+    value.edition.generatedAt = generatedAt;
+    h.update(structuredClone(value));
+    h.visibility("visible");
+    await settle();
+    assert.equal(updated.hidden, true);
+  }
+  value.edition = null;
+  h.update(value);
+  h.visibility("visible");
+  await settle();
+  assert.equal(updated.hidden, true);
+});
+
 test("refresh activity follows collection and curation without spinning for unresolved ownership", async (t) => {
   const h = harness(t);
   await settle();
@@ -468,6 +509,7 @@ test("refresh activity follows collection and curation without spinning for unre
   h.deferPrepare();
   refresh.click();
   assert.equal(refresh.getAttribute("aria-busy"), "true");
+  assert.equal(doc.querySelector("#last-updated").hidden, true);
   await settle();
   doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
   await settle();
@@ -486,6 +528,7 @@ test("refresh activity follows collection and curation without spinning for unre
     doc.dispatchEvent(new h.dom.window.Event("visibilitychange"));
     await settle();
     assert.equal(refresh.getAttribute("aria-busy"), String(busy));
+    assert.equal(doc.querySelector("#last-updated").hidden, busy);
     assert.equal(doc.querySelector("#stop").hidden, false);
   }
   h.update(snapshot());

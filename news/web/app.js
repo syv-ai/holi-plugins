@@ -400,13 +400,22 @@ export function mount(root = document, options = {}) {
   function render() {
     if (state.stopped) return;
     const snapshot = state.snapshot;
-    const loading = editionLoading();
-    if (edition.getAttribute("aria-busy") !== String(loading))
-      edition.setAttribute("aria-busy", String(loading));
+    const generatedAt = snapshot?.edition?.generatedAt;
+    const generatedTime = typeof generatedAt === "string" ? Date.parse(generatedAt) : NaN;
     const refreshing =
       state.preparing ||
       state.stopping ||
       ["starting", "running"].includes(snapshot?.run?.state);
+    const updated = $("#last-updated", root);
+    const hideUpdated = refreshing || !Number.isFinite(generatedTime);
+    if (updated.hidden !== hideUpdated) updated.hidden = hideUpdated;
+    if (!hideUpdated) {
+      const label = `Last updated ${relativeTime(generatedTime)}`;
+      if (updated.textContent !== label) updated.textContent = label;
+    }
+    const loading = editionLoading();
+    if (edition.getAttribute("aria-busy") !== String(loading))
+      edition.setAttribute("aria-busy", String(loading));
     const refreshControl = $("#refresh", root);
     if (refreshControl.getAttribute("aria-busy") !== String(refreshing))
       refreshControl.setAttribute("aria-busy", String(refreshing));
@@ -523,6 +532,18 @@ export function mount(root = document, options = {}) {
     wrap.append(end);
     edition.append(wrap);
     for (const card of edition.querySelectorAll(".story")) cardObserver?.observe(card);
+  }
+
+  function relativeTime(timestamp) {
+    const seconds = Math.round((timestamp - Date.now()) / 1000);
+    if (seconds > -60) return "just now";
+    const minutes = Math.round(Math.abs(seconds) / 60);
+    if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    const days = Math.round(hours / 24);
+    if (days === 1) return "yesterday";
+    return `${days} days ago`;
   }
 
   function today() {
